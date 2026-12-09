@@ -19,7 +19,10 @@ export enum RealtimeModel {
   X2_0 = 'x2.0',
 
   /** The X2.1 model. */
-  X2_1 = 'x2.0-sla'
+  X2_1 = 'x2.0-sla',
+
+  /** The X2.2 SLA model. */
+  X2_2_SLA = 'x2.2-sla'
 }
 
 /** A realtime model's identity, session API URL, input constraints, and default media format. */
@@ -35,6 +38,8 @@ export class ModelDefinition {
         return 'X2.0';
       case RealtimeModel.X2_1:
         return 'X2.1';
+      case RealtimeModel.X2_2_SLA:
+        return 'X2.2 SLA';
     }
   }
 
@@ -55,6 +60,7 @@ export class ModelDefinition {
       case RealtimeModel.X2_0:
         return [];
       case RealtimeModel.X2_1:
+      case RealtimeModel.X2_2_SLA:
         return [
           new ImageSize(
             1920,
@@ -91,6 +97,7 @@ export class ModelDefinition {
       case RealtimeModel.X2_0:
         return 1280000;
       case RealtimeModel.X2_1:
+      case RealtimeModel.X2_2_SLA:
         return 2100000;
     }
   }
@@ -109,6 +116,7 @@ export class ModelDefinition {
       case RealtimeModel.X2_0:
         return 30;
       case RealtimeModel.X2_1:
+      case RealtimeModel.X2_2_SLA:
         return 30;
     }
   }
@@ -123,6 +131,7 @@ export class ModelDefinition {
           this.defaultFrameRate
         );
       case RealtimeModel.X2_1:
+      case RealtimeModel.X2_2_SLA:
         return new RealtimeVideoFormat(
           1080,
           1920,
@@ -139,7 +148,7 @@ export class ModelDefinition {
   constructor(
     name: RealtimeModel
   ) {
-    if (name !== RealtimeModel.X2_0 && name !== RealtimeModel.X2_1) {
+    if (name !== RealtimeModel.X2_0 && name !== RealtimeModel.X2_1 && name !== RealtimeModel.X2_2_SLA) {
       throw new XmaxError(
         XmaxErrorCode.INVALID_CONFIGURATION,
         `Unsupported realtime model: ${name}`

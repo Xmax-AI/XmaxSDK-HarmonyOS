@@ -443,7 +443,11 @@ for (const endDuringStart of [false, true]) {
 }
 
 test('default camera formats follow the manager model and reach generation signaling unchanged', async () => {
-  for (const [name, width, height, fps] of [['x2.0', 832, 1472, 30], ['x2.0-sla', 1080, 1920, 30]]) {
+  for (const [name, width, height, fps] of [
+    ['x2.0', 832, 1472, 30],
+    ['x2.0-sla', 1080, 1920, 30],
+    ['x2.2-sla', 1080, 1920, 30]
+  ]) {
     const f = managerFixture(name);
     const local = await f.manager.createLocalCameraStream(undefined, 'back');
     assert.deepEqual(local.videoTrack.videoFormat, new f.Format(width, height, fps));

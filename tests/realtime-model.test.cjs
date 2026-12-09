@@ -20,11 +20,12 @@ function fixture(stubs = {}, globals = {}) {
   return { load, Model, Models, MediaService, Size, Format };
 }
 
-test('model definitions preserve X2.0 defaults and expose the five X2.1 camera resolutions', () => {
+test('model definitions expose the X2.0 defaults and the shared SLA camera resolutions', () => {
   const f = fixture();
   for (const [name, buckets, maximum, fps, width, height] of [
     [f.Model.X2_0, [], 1280000, 30, 832, 1472],
-    [f.Model.X2_1, x21Resolutions, 2100000, 30, 1080, 1920]
+    [f.Model.X2_1, x21Resolutions, 2100000, 30, 1080, 1920],
+    [f.Model.X2_2_SLA, x21Resolutions, 2100000, 30, 1080, 1920]
   ]) {
     const model = f.Models.realtime(name);
     assert.equal(model.name, name);
@@ -38,8 +39,8 @@ test('model definitions preserve X2.0 defaults and expose the five X2.1 camera r
     assert.deepEqual(model.resolutionBuckets.map(size => [size.width, size.height]), buckets);
     assert.equal(model.supportedMediaSources, undefined);
   }
-  assert.deepEqual(Object.values(f.Model), ['x2.0', 'x2.0-sla']);
-  assert.deepEqual(Object.keys(f.Model), ['X2_0', 'X2_1']);
+  assert.deepEqual(Object.values(f.Model), ['x2.0', 'x2.0-sla', 'x2.2-sla']);
+  assert.deepEqual(Object.keys(f.Model), ['X2_0', 'X2_1', 'X2_2_SLA']);
   assert.equal(f.Model.X2_1, 'x2.0-sla');
   for (const name of ['unknown-model', 'x2.0-pro']) {
     assert.throws(() => f.Models.realtime(name), { code: 'INVALID_CONFIGURATION' });
@@ -50,11 +51,14 @@ test('all models including SLA inherit the client production environment', () =>
   const f = fixture();
   assert.equal(f.Models.realtime(f.Model.X2_1).baseURL, undefined);
   assert.equal(f.Models.realtime(f.Model.X2_0).baseURL, undefined);
+  assert.equal(f.Models.realtime(f.Model.X2_2_SLA).baseURL, undefined);
 });
 
 test('model display names are independent of the server identifiers', () => {
   const f = fixture();
-  for (const [name, displayName] of [[f.Model.X2_0, 'X2.0'], [f.Model.X2_1, 'X2.1']]) {
+  for (const [name, displayName] of [
+    [f.Model.X2_0, 'X2.0'], [f.Model.X2_1, 'X2.1'], [f.Model.X2_2_SLA, 'X2.2 SLA']
+  ]) {
     const model = f.Models.realtime(name);
     assert.equal(model.displayName, displayName);
     assert.equal(model.name, name);
@@ -282,20 +286,24 @@ test('XLab lists supported models and migrates a persisted Pro selection to SLA'
   });
   const { XLabModelSelection: selection } = load(path.resolve(__dirname,
     '../examples/XLab/entry/src/main/ets/modules/xlrealtime/config/XLabModelSelection.ets'));
-  assert.deepEqual(selection.OPTIONS.map(option => option.model), ['x2.0', 'x2.0-sla']);
-  assert.deepEqual(selection.OPTIONS.map(option => option.displayName), ['X2.0', 'X2.1']);
+  assert.deepEqual(selection.OPTIONS.map(option => option.model), ['x2.0', 'x2.0-sla', 'x2.2-sla']);
+  assert.deepEqual(selection.OPTIONS.map(option => option.displayName), ['X2.0', 'X2.1', 'X2.2 SLA']);
   for (const option of selection.OPTIONS) {
     assert.equal(option.displayName, f.Models.realtime(option.model).displayName);
   }
-  assert.deepEqual(selection.OPTIONS.map(option => option.symbol), ['RealtimeModel.X2_0', 'RealtimeModel.X2_1']);
+  assert.deepEqual(selection.OPTIONS.map(option => option.symbol),
+    ['RealtimeModel.X2_0', 'RealtimeModel.X2_1', 'RealtimeModel.X2_2_SLA']);
   for (const [saved, expected] of [['x2.0', 'x2.0'], ['x2.0-sla', 'x2.0-sla'],
-    ['x2.0-pro', 'x2.0-sla'], ['unknown', 'x2.0'], [undefined, 'x2.0']]) {
+    ['x2.0-pro', 'x2.0-sla'], ['x2.2-sla', 'x2.2-sla'], ['unknown', 'x2.0'], [undefined, 'x2.0']]) {
     selected = saved;
     assert.equal(selection.current(), expected);
   }
   selected = 'x2.0-pro';
   selection.initialize();
   assert.equal(selected, 'x2.0-sla');
+  selected = 'x2.2-sla';
+  selection.initialize();
+  assert.equal(selection.current(), 'x2.2-sla');
 });
 
 test('XLab model selection and latest-model metric both use the display name', () => {

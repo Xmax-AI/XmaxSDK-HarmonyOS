@@ -23,6 +23,10 @@ export class XLabModelSelection {
     new XLabModelOption(
       RealtimeModel.X2_1,
       'RealtimeModel.X2_1'
+    ),
+    new XLabModelOption(
+      RealtimeModel.X2_2_SLA,
+      'RealtimeModel.X2_2_SLA'
     )
   ];
 
@@ -41,9 +45,12 @@ export class XLabModelSelection {
       XLabModelSelection.STORAGE_KEY
     );
     // 旧版本保存的 Pro 选择迁移到当前模型。
-    if (selectedModel === RealtimeModel.X2_1 || selectedModel === 'x2.0-pro') {
+    if (selectedModel === 'x2.0-pro') {
       return RealtimeModel.X2_1;
     }
-    return XLabModelSelection.DEFAULT_MODEL;
+    const option: XLabModelOption | undefined = XLabModelSelection.OPTIONS.find(
+      (item: XLabModelOption): boolean => item.model === selectedModel
+    );
+    return option?.model ?? XLabModelSelection.DEFAULT_MODEL;
   }
 }

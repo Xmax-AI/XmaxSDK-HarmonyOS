@@ -281,6 +281,9 @@ this.remoteTrack = remoteStream.videoTrack
 await realtime.close()
 ```
 
+Pass `RealtimeModels.realtime(RealtimeModel.X2_2_SLA)` to `RealtimeConfiguration` for X2.2 SLA.
+It uses the local media settings of `x2.0-sla`.
+
 <br>
 
 ## Example Project
