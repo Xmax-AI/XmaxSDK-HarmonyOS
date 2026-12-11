@@ -11,7 +11,10 @@ function gate() {
 }
 function fixture(cleanup) {
   const events = [], states = [], errors = [], logs = [];
-  const load = loadEts({ XmaxLogger: { XmaxLogger: { error: (...args) => logs.push(args) } } });
+  const load = loadEts({
+    '@ohos.systemDateTime': { default: { TimeType: { ACTIVE: 0 }, getUptime: () => 0 } },
+    XmaxLogger: { XmaxLogger: { error: (...args) => logs.push(args) } }
+  });
   const { XmaxError, XmaxErrorCode: Code } = load('foundation/errors/XmaxError.ets');
   const { RealtimeState, RealtimeConnectionState: State, RealtimeReason: Reason } = load('service/realtime/RealtimeState.ets');
   const { XmaxRealtimeErrorManager } = load('core/realtime/XmaxRealtimeErrorManager.ets');
@@ -147,7 +150,7 @@ test('background runtime error interrupts a readiness wait and survives cancella
 
 test('concurrent disconnect/close share one task and upgrade cleanup while it is suspended', async () => {
   const cleanup = gate();
-  const f = fixture(async scope => { if (scope === 0) await cleanup.promise; return 'session'; });
+  const f = fixture(async scope => { if (scope === f.Scope.CONNECTION) await cleanup.promise; return 'session'; });
   const stopping = f.lifecycleManager.terminate(f.Scope.CONNECTION);
   await settle();
   assert.equal(f.lifecycleManager.terminate(f.Scope.CONNECTION), stopping);
@@ -230,18 +233,18 @@ test('media preparation cancellation resets to IDLE without reason or duplicate 
 test('adaptive configuration skips busy and disconnected states without changing user state or reporting errors', async () => {
   const f = fixture();
   let applied = 0;
-  assert.equal(f.lifecycleManager.runAdaptiveConfiguration(() => applied++), false);
+  assert.equal(await f.lifecycleManager.runAdaptiveConfiguration(async () => { applied++; }), false);
   await f.lifecycleManager.run(f.Kind.GENERATION, null, async token => {
     f.lifecycleManager.commit(new f.RealtimeState(f.State.GENERATING, 'session', 'task', f.Reason.ORIENTATION_CHANGED), token);
-    assert.equal(f.lifecycleManager.runAdaptiveConfiguration(() => applied++), false);
+    assert.equal(await f.lifecycleManager.runAdaptiveConfiguration(async () => { applied++; }), false);
   });
   const state = f.lifecycleManager.currentState, stateCount = f.states.length;
-  assert.equal(f.lifecycleManager.runAdaptiveConfiguration(token => { token.ensureCurrent(); applied++; }), true);
+  assert.equal(await f.lifecycleManager.runAdaptiveConfiguration(async token => { token.ensureCurrent(); applied++; }), true);
   assert.equal(applied, 1);
   assert.equal(f.lifecycleManager.currentState, state);
   assert.equal(f.states.length, stateCount);
   assert.deepEqual(f.errors, []);
-  assert.throws(() => f.lifecycleManager.runAdaptiveConfiguration(() => { throw new Error('encoder'); }), /encoder/);
+  await assert.rejects(f.lifecycleManager.runAdaptiveConfiguration(async () => { throw new Error('encoder'); }), /encoder/);
   assert.equal(f.lifecycleManager.hasActiveOperation(), false);
   assert.equal(await f.lifecycleManager.run(f.Kind.GENERATION, null, async () => 7), 7);
 });

@@ -25,6 +25,15 @@ class RuntimeRoomEvent {
 
   /** The runtime metadata serialized into room signaling. */
   readonly runtime: RuntimeInfoPayload = RuntimeInfo.current.toPayload();
+
+  /** The shared command identifier for redundant signaling. */
+  readonly xid?: string;
+
+  constructor(
+    xid?: string
+  ) {
+    this.xid = xid;
+  }
 }
 
 /** Serializable generation canvas, conditions, result dimensions, and bitrate budget. */
@@ -174,9 +183,10 @@ class ChangeTargetSizeRoomEvent extends RuntimeRoomEvent {
   constructor(
     userId: string,
     taskId: string,
-    size: ImageSize
+    size: ImageSize,
+    xid?: string
   ) {
-    super();
+    super(xid);
     this.user_id = userId;
     this.uid = taskId;
     this.params = new TargetSizeParameters(size);
@@ -224,9 +234,10 @@ class StartRoomEvent extends RuntimeRoomEvent {
     faceRestoration: boolean,
     targetSize?: ImageSize,
     paddingContain: boolean = false,
-    extraParams?: RealtimeGenerationParameters
+    extraParams?: RealtimeGenerationParameters,
+    xid?: string
   ) {
-    super();
+    super(xid);
     this.params = new GenerationParameters(
       videoFormat,
       context,
@@ -281,9 +292,10 @@ class ChangeConditionRoomEvent extends RuntimeRoomEvent {
     faceRestoration: boolean,
     targetSize?: ImageSize,
     paddingContain: boolean = false,
-    extraParams?: RealtimeGenerationParameters
+    extraParams?: RealtimeGenerationParameters,
+    xid?: string
   ) {
-    super();
+    super(xid);
     this.params = new GenerationParameters(
       videoFormat,
       context,
@@ -406,12 +418,14 @@ export class RoomEvent {
   static changeTargetSize(
     userId: string,
     taskId: string,
-    size: ImageSize
+    size: ImageSize,
+    xid?: string
   ): string {
     return JSON.stringify(new ChangeTargetSizeRoomEvent(
       userId,
       taskId,
-      size
+      size,
+      xid
     ));
   }
 
@@ -437,7 +451,8 @@ export class RoomEvent {
     faceRestoration: boolean = false,
     targetSize?: ImageSize,
     paddingContain: boolean = false,
-    extraParams?: RealtimeGenerationParameters
+    extraParams?: RealtimeGenerationParameters,
+    xid?: string
   ): string {
     return JSON.stringify(new StartRoomEvent(
       userId,
@@ -447,7 +462,8 @@ export class RoomEvent {
       faceRestoration,
       targetSize,
       paddingContain,
-      extraParams
+      extraParams,
+      xid
     ));
   }
 
@@ -473,7 +489,8 @@ export class RoomEvent {
     faceRestoration: boolean = false,
     targetSize?: ImageSize,
     paddingContain: boolean = false,
-    extraParams?: RealtimeGenerationParameters
+    extraParams?: RealtimeGenerationParameters,
+    xid?: string
   ): string {
     return JSON.stringify(new ChangeConditionRoomEvent(
       userId,
@@ -483,7 +500,8 @@ export class RoomEvent {
       faceRestoration,
       targetSize,
       paddingContain,
-      extraParams
+      extraParams,
+      xid
     ));
   }
 

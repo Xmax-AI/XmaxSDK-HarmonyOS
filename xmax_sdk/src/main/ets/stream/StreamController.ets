@@ -15,22 +15,25 @@ import { QualityHistoryStore, MemoryQualityHistoryStore } from './quality/Qualit
 import { RealtimeNetworkQuality } from '../service/realtime/RealtimeNetworkQuality';
 import { ImageSize } from '../service/media/ImageSize';
 import { XmaxLogger } from '../foundation/logging/XmaxLogger';
-import { RealtimeTiming } from '../service/realtime/RealtimeTiming';
-import { util } from '@kit.ArkTS';
+import { RealtimeStartup } from '../service/realtime/RealtimeStartup';
+import { RealtimeTimingStage } from '../service/realtime/RealtimeTiming';
 import {
   XmaxError,
   XmaxErrorCode,
   XmaxErrorListener
 } from '../foundation/errors/XmaxError';
+import { util } from '@kit.ArkTS';
 import { AudioFrame } from '../foundation/media/audio/AudioFrame';
 import { VideoFrame } from '../foundation/media/video/VideoFrame';
 import { RemoteStream } from '../foundation/rtc/RemoteStream';
 import { RtcEventListener } from '../foundation/rtc/RtcEventListener';
 import { RtcManaging } from '../foundation/rtc/RtcManaging';
 import { RealtimeContext } from '../service/realtime/RealtimeContext';
+import { RealtimeEventRelayService } from '../service/realtime/RealtimeEventRelayService';
 import { RealtimeNetworkQualityListener } from '../service/realtime/RealtimeNetworkQuality';
 import { RealtimePerformanceAlarmListener } from '../service/realtime/RealtimePerformanceAlarm';
 import { RealtimePoint } from '../service/realtime/RealtimePoint';
+import { RealtimeSession } from '../service/realtime/RealtimeSession';
 import { RealtimeSessionConnection } from '../service/realtime/RealtimeSessionConnection';
 import { RealtimeVideoFormat } from '../service/realtime/RealtimeVideoFormat';
 import { EncodingController } from './encoding/EncodingController';
@@ -38,21 +41,11 @@ import { EncodingControlling } from './encoding/EncodingControlling';
 import { QualityController } from './quality/QualityController';
 import { QualityControlling } from './quality/QualityControlling';
 import { RoomController } from './room/RoomController';
-import { RoomControlling } from './room/RoomControlling';
+import { RoomControlling, RoomMessageFields } from './room/RoomControlling';
 import { StreamControlling } from './StreamControlling';
 
 const GENERATION_START_TIMEOUT_MS: number = 30000;
 const DEFAULT_REMOTE_AUDIO_VOLUME: number = 100;
-
-/** A server signal confirming generation task startup. */
-interface GenerationStartedSignal {
-
-  /** The room signaling event name. */
-  event?: string;
-
-  /** The generation task identifier carried by the signal. */
-  uid?: string;
-}
 
 /**
  * Receives generation result stream creation or clearing notifications.
@@ -141,12 +134,10 @@ export class StreamController implements StreamControlling, RtcEventListener {
   /** The generation service user's name. */
   private botName: string = '';
 
-  // Connection and generation timing
+  // Local publication state
 
-  /** The shared connection and generation startup timing recorder. */
-  private readonly timing: RealtimeTiming;
-
-  // Local audio publication state
+  /** Whether local video is currently published. */
+  private localVideoPublished: boolean = false;
 
   /** Whether local audio is currently published. */
   private localAudioPublished: boolean = false;
@@ -193,22 +184,21 @@ export class StreamController implements StreamControlling, RtcEventListener {
    * @param rtcManager The manager providing RTC engine services.
    * @param remoteStreamListener The remote video stream change handler.
    * @param errorListener The handler for asynchronous RTC errors without a pending result Promise.
-   * @param timing The startup timing recorder shared with the realtime manager.
    * @param historyStore The numeric history store, defaulting to memory.
+   * @param relayService The optional relay for models supporting redundant signaling.
    */
   constructor(
     rtcManager: RtcManaging,
     remoteStreamListener: RemoteStreamListener,
     errorListener: XmaxErrorListener = (_error: XmaxError): void => { },
-    timing: RealtimeTiming = new RealtimeTiming(),
-    historyStore: QualityHistoryStore = new MemoryQualityHistoryStore()
+    historyStore: QualityHistoryStore = new MemoryQualityHistoryStore(),
+    relayService?: RealtimeEventRelayService
   ) {
-    this.timing = timing;
     this.rtcManager = rtcManager;
 
     this.roomController = new RoomController(
       rtcManager,
-      timing
+      relayService
     );
     this.encodingController = new EncodingController(rtcManager);
     this.qualityController = new QualityController(
@@ -293,17 +283,16 @@ export class StreamController implements StreamControlling, RtcEventListener {
    */
   changeTargetSize(
     taskId: string,
-    targetSize: ImageSize
-  ): void {
-    if (taskId.length === 0 || this.currentTask?.id !== taskId) {
-      throw new XmaxError(
-        XmaxErrorCode.CANCELLED,
-        'Generation task is no longer active'
-      );
-    }
-    this.roomController.changeTargetSize(
+    targetSize: ImageSize,
+    ensureCurrent?: () => void
+  ): Promise<void> {
+    return this.roomController.changeTargetSize(
       taskId,
-      targetSize
+      targetSize,
+      (): void => {
+        this.ensureActiveTask(taskId);
+        ensureCurrent?.();
+      }
     );
   }
 
@@ -381,29 +370,35 @@ export class StreamController implements StreamControlling, RtcEventListener {
    * @param includeLocalAudio Whether to publish local audio with video.
    * @param ensureActive The callback checking connection validity across asynchronous boundaries.
    * @param beforePublish The optional preparation to complete after joining and before publication.
+   * @param session The server session receiving relayed generation commands.
+   * @param startup The generation request owning this connection, if any.
    */
   async connect(
     connection: RealtimeSessionConnection,
     includeLocalAudio: boolean,
     ensureActive: () => void,
-    beforePublish?: () => Promise<void>
+    beforePublish?: () => Promise<void>,
+    session?: RealtimeSession,
+    startup?: RealtimeStartup
   ): Promise<void> {
+    ensureActive();
+    // The local source already holds the engine. Prepare the room binding before joining.
+    startup?.recordStage(RealtimeTimingStage.RTC_INITIALIZATION);
+    this.configureRoom(connection.roomId, connection.botName);
     await this.roomController.join(
       connection,
-      ensureActive
+      ensureActive,
+      session,
+      startup
     );
     ensureActive();
 
-    this.configureRoom(
-      connection.roomId,
-      connection.botName
-    );
-
     if (beforePublish !== undefined) {
+      startup?.recordStage(RealtimeTimingStage.LOCAL_STREAM_PREPARATION);
       await beforePublish();
       ensureActive();
     }
-    this.publishLocalStream(includeLocalAudio);
+    this.publishLocalStream(includeLocalAudio, startup);
   }
 
   /** Clears stream state and leaves the room, returning safely without an active room. */
@@ -485,26 +480,38 @@ export class StreamController implements StreamControlling, RtcEventListener {
     faceRestoration: boolean = false,
     targetSize?: ImageSize,
     paddingContain: boolean = false,
-    extraParams?: RealtimeGenerationParameters
+    extraParams?: RealtimeGenerationParameters,
+    startup?: RealtimeStartup,
+    ensureCurrent?: () => void
   ): Promise<void> {
-    this.timing.beginSignal(taskId);
     const confirmation: Promise<void> = this.beginGenerationConfirmation(
       taskId,
-      extraParams?.static_generate === true
+      extraParams?.static_generate === true,
+      startup === undefined
     );
 
     try {
-      this.roomController.startGeneration(
+      startup?.recordStage(RealtimeTimingStage.START_SIGNAL_SUBMISSION);
+      const submission: Promise<void> = this.roomController.startGeneration(
         taskId,
         videoFormat,
         context,
         faceRestoration,
         targetSize,
         paddingContain,
-        extraParams
+        extraParams,
+        ensureCurrent,
+        startup
       );
-      this.timing.finishSignal(taskId);
-      return confirmation;
+      const sent: Promise<void> = submission.then(
+        (): void => startup?.recordStage(RealtimeTimingStage.REMOTE_STREAM_WAIT),
+        (error: Object): void => {
+          const failure: XmaxError = XmaxError.from(error);
+          this.rejectGenerationStart(taskId, failure);
+          throw failure;
+        }
+      );
+      return Promise.all([sent, confirmation]).then((): void => {});
     } catch (error) {
       // Reject only the existing result Promise; a second throw could leave cancellation unhandled.
       this.rejectGenerationStart(
@@ -552,29 +559,54 @@ export class StreamController implements StreamControlling, RtcEventListener {
     faceRestoration: boolean = false,
     targetSize?: ImageSize,
     paddingContain: boolean = false,
-    extraParams?: RealtimeGenerationParameters
-  ): void {
-    this.roomController.changeGenerationCondition(
+    extraParams?: RealtimeGenerationParameters,
+    ensureCurrent?: () => void,
+    startup?: RealtimeStartup
+  ): Promise<void> {
+    return this.roomController.changeGenerationCondition(
       taskId,
       videoFormat,
       context,
       faceRestoration,
       targetSize,
       paddingContain,
-      extraParams
+      extraParams,
+      (): void => {
+        this.ensureActiveTask(taskId);
+        ensureCurrent?.();
+      },
+      startup
     );
+  }
+
+  /** Rejects changes queued for a task that has ended. */
+  private ensureActiveTask(
+    taskId: string
+  ): void {
+    if (taskId.length === 0 || this.currentTask?.id !== taskId) {
+      throw new XmaxError(XmaxErrorCode.CANCELLED, 'Generation task is no longer active');
+    }
   }
 
   /**
    * Stops a generation task and clears its result stream.
    *
    * @param taskId The task to stop; an empty string selects the current task.
+   * @param throwOnSendFailure Whether to propagate a stop signal failure.
    */
   stopGeneration(
-    taskId: string
+    taskId: string,
+    throwOnSendFailure: boolean = false
   ): void {
-    const stoppedTaskId: string = this.stopStreamGeneration(taskId);
-    this.roomController.stopGeneration(stoppedTaskId);
+    const activeTaskId: string = this.currentTask?.id ?? '';
+    if (taskId.length > 0 && taskId !== activeTaskId) {
+      return;
+    }
+    try {
+      this.roomController.stopGeneration(activeTaskId, throwOnSendFailure);
+    } finally {
+      this.stopStreamGeneration(taskId);
+    }
   }
 
   /** Sends normalized interaction points for the generation task. */
@@ -661,27 +693,19 @@ export class StreamController implements StreamControlling, RtcEventListener {
     }
   }
 
-  /**
-   * Static interaction need not await video; accept start confirmation only for the current server
-   * and task.
-   */
+  /** Routes static generation confirmations from the current result publisher. */
   onRoomSignalReceived(
     userId: string,
     message: string
   ): void {
+    const signal: RoomMessageFields | undefined = this.roomController.receive(userId, message);
     const task: GenerationTask | null = this.currentTask;
     if (task === null || !task.staticInput || this.generationStartResolve === null ||
       this.botName.length === 0 || userId !== this.botName) {
       return;
     }
 
-    let signal: GenerationStartedSignal;
-    try {
-      signal = JSON.parse(message) as GenerationStartedSignal;
-    } catch (_error) {
-      return;
-    }
-    if (signal === null || signal.event !== 'video_started' ||
+    if (signal === undefined || signal.event !== 'video_started' ||
       typeof signal.uid !== 'string' || !this.matchesTaskSei(
         signal.uid,
         task.id
@@ -689,7 +713,6 @@ export class StreamController implements StreamControlling, RtcEventListener {
       return;
     }
 
-    this.timing.matchSEI(task.id);
     XmaxLogger.debug(
       'Static generation confirmed by video_started: ' + task.id,
       'Stream'
@@ -722,7 +745,6 @@ export class StreamController implements StreamControlling, RtcEventListener {
       return;
     }
 
-    this.timing.matchSEI(taskId);
     try {
       this.remoteStreamListener(stream);
       if (this.currentTask?.id !== taskId) {
@@ -845,20 +867,44 @@ export class StreamController implements StreamControlling, RtcEventListener {
     this.botName = botName ?? '';
   }
 
+  /** Checks whether video and any required audio are published in the room. */
+  hasLocalPublication(includeAudio: boolean): boolean {
+    return this.localVideoPublished && (!includeAudio || this.localAudioPublished);
+  }
+
   /**
    * Publishes local video and optional local audio.
    *
    * @param includeAudio Whether to publish local audio.
    */
-  private publishLocalStream(
-    includeAudio: boolean
+  publishLocalStream(
+    includeAudio: boolean,
+    startup?: RealtimeStartup
   ): void {
-    this.rtcManager.publishLocalVideo();
-    this.qualityController.setUplinkVideoStatisticsEnabled(true);
+    if (this.localVideoPublished && this.localAudioPublished === includeAudio) {
+      return;
+    }
+    startup?.recordStage(RealtimeTimingStage.PUBLICATION);
+    if (!this.localVideoPublished) {
+      this.rtcManager.publishLocalVideo();
+      this.localVideoPublished = true;
+      this.qualityController.setUplinkVideoStatisticsEnabled(true);
+    }
 
-    if (includeAudio) {
-      this.rtcManager.publishLocalAudio();
-      this.localAudioPublished = true;
+    this.setLocalAudioEnabled(includeAudio);
+    startup?.recordStage(RealtimeTimingStage.LOCAL_STREAM_PREPARATION);
+  }
+
+  /** Releases both publications without closing the room or resetting its quality settings. */
+  unpublishLocalStream(): void {
+    try {
+      this.setLocalAudioEnabled(false);
+    } finally {
+      if (this.localVideoPublished) {
+        this.rtcManager.unpublishLocalVideo();
+        this.localVideoPublished = false;
+      }
+      this.qualityController.setUplinkVideoStatisticsEnabled(false);
     }
   }
 
@@ -869,7 +915,8 @@ export class StreamController implements StreamControlling, RtcEventListener {
    */
   private beginGenerationConfirmation(
     taskId: string,
-    staticInput: boolean = false
+    staticInput: boolean,
+    useConfirmationTimeout: boolean
   ): Promise<void> {
     if (this.currentTask !== null) {
       throw new XmaxError(
@@ -882,7 +929,7 @@ export class StreamController implements StreamControlling, RtcEventListener {
       taskId,
       staticInput
     );
-    return this.waitForGenerationStart(taskId);
+    return this.waitForGenerationStart(taskId, useConfirmationTimeout);
   }
 
   /**
@@ -891,15 +938,14 @@ export class StreamController implements StreamControlling, RtcEventListener {
    * @param taskId The current generation task identifier.
    * @param reason The termination reason or platform alarm reason.
    *
-   * @returns The stopped task identifier, or an empty string for a mismatch or absent task.
    */
   private stopStreamGeneration(
     taskId: string = '',
     reason: string = 'Realtime generation start cancelled'
-  ): string {
+  ): void {
     const currentTaskId: string = this.currentTask?.id ?? '';
     if (taskId.length > 0 && taskId !== currentTaskId) {
-      return '';
+      return;
     }
 
     this.qualityController.setAdaptiveQualityListener(null);
@@ -920,8 +966,6 @@ export class StreamController implements StreamControlling, RtcEventListener {
       this.unsubscribeRemoteAudio(userId);
     });
     this.clearRemoteStream();
-
-    return currentTaskId;
   }
 
   /** Clears local publication and generation state for the room. */
@@ -930,12 +974,14 @@ export class StreamController implements StreamControlling, RtcEventListener {
     this.stopStreamGeneration();
     this.qualityController.resetQuality();
 
-    this.localAudioPublished = false;
-    this.rtcManager.unpublishLocalVideo();
-    this.rtcManager.unpublishLocalAudio();
-
-    this.roomId = '';
-    this.botName = '';
+    try {
+      this.unpublishLocalStream();
+    } finally {
+      this.localAudioPublished = false;
+      this.localVideoPublished = false;
+      this.roomId = '';
+      this.botName = '';
+    }
   }
 
   /** Notifies listeners to clear the current result stream. */
@@ -950,7 +996,8 @@ export class StreamController implements StreamControlling, RtcEventListener {
    * @param taskId The current generation task identifier.
    */
   private waitForGenerationStart(
-    taskId: string
+    taskId: string,
+    useConfirmationTimeout: boolean
   ): Promise<void> {
     this.clearGenerationStartWaiter();
 
@@ -959,18 +1006,14 @@ export class StreamController implements StreamControlling, RtcEventListener {
     ) => void) => {
       this.generationStartResolve = resolve;
       this.generationStartReject = reject;
-      this.generationStartTimer = setTimeout(
-        (): void => {
+      if (useConfirmationTimeout) {
+        this.generationStartTimer = setTimeout((): void => {
           this.rejectGenerationStart(
             taskId,
-            new XmaxError(
-              XmaxErrorCode.TIMEOUT,
-              'Realtime generation start timed out'
-            )
+            new XmaxError(XmaxErrorCode.TIMEOUT, 'Realtime generation start timed out')
           );
-        },
-        GENERATION_START_TIMEOUT_MS
-      );
+        }, GENERATION_START_TIMEOUT_MS);
+      }
     });
   }
 

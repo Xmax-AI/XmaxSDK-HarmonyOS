@@ -46,6 +46,27 @@ function fixture({ device = { distributionOSVersion: ' 5.1.0 ', productModel: ' 
     format: new RealtimeVideoFormat(1080, 1920, 30) };
 }
 
+test('cancelling a relayed command destroys its HTTP request and ignores a late transport error', async () => {
+  let rejectNative;
+  let destroyed = 0;
+  const f = fixture({ extra: { '@kit.NetworkKit': { http: {
+    RequestMethod: { POST: 'POST' }, HttpDataType: { STRING: 'STRING' },
+    createHttp: () => ({
+      request: () => new Promise((_resolve, reject) => { rejectNative = reject; }),
+      destroy() { destroyed++; }
+    })
+  } } } });
+  const { ApiService } = f.load('service/network/ApiService.ets');
+  const { RequestCancellation } = f.load('foundation/runtime/RequestCancellation.ets');
+  const cancellation = new RequestCancellation();
+  const api = new ApiService('test-key', 'https://example.invalid/open/api/v1');
+  const request = assert.rejects(api.post('/client-event/relay', {}, cancellation), { code: 'CANCELLED' });
+  cancellation.cancel();
+  await request;
+  assert.equal(destroyed, 1);
+  rejectNative(new Error('Late transport failure'));
+});
+
 test('runtime is a lazy shared snapshot; SDK version matches the HAR package', () => {
   const reads = { os: 0, model: 0 };
   const f = fixture({ device: {
@@ -75,7 +96,7 @@ test('OS information falls back to the full OS name if distribution information 
   }
 });
 
-test('all room events include the same top-level runtime and preserve SLA size and business fields', () => {
+test('all room events include the same top-level runtime and preserve generation size and business fields', () => {
   const f = fixture(), task = 'task-test?os=harmonyos', user = 'user';
   const context = new f.Context('prompt', 'reference.png');
   const params = { model: 'default', size: [1080, 1920], prompt: 'prompt', ref_image_path: 'reference.png',
@@ -123,7 +144,7 @@ test('GET, POST, PUT and DELETE headers match room runtime without changing API 
   const api = new ApiService('test-key', 'https://cloud.xmax.22duck.cn/open/api/v1');
   const body = { model: 'x2.1', size: [1024, 1920] };
   assert.deepEqual(await api.get('/sessions'), { ok: true });
-  await api.post('/sessions', body);
+  await api.post('/sessions', body, undefined, 1234);
   await api.put('/sessions/id', body);
   await api.delete('/sessions/id');
   assert.equal(f.destroyed, 4);
@@ -136,6 +157,9 @@ test('GET, POST, PUT and DELETE headers match room runtime without changing API 
       'X-SDK-Version': firstRuntime.sdk_version, 'X-Device-Model': firstRuntime.device_model
     });
     assert.equal(options.extraData, ['POST', 'PUT'].includes(options.method) ? JSON.stringify(body) : undefined);
+    const timeout = options.method === 'POST' ? 1234 : 15000;
+    assert.equal(options.connectTimeout, timeout);
+    assert.equal(options.readTimeout, timeout);
   }
   assert.deepEqual(firstRuntime, expectedRuntime);
   assert.deepEqual(body, { model: 'x2.1', size: [1024, 1920] });
@@ -198,6 +222,7 @@ test('signaling uses the task ID while outgoing frame SEI appends a consecutive 
     setEventListener() {}, async joinRoom() {}, async leaveRoom() {},
     publishLocalVideo() {}, unpublishLocalVideo() {}, unpublishLocalAudio() {},
     sendRoomMessage: text => messages.push(JSON.parse(text)),
+    async sendRoomCommand(text) { this.sendRoomMessage(text); },
     pushExternalVideoFrame: (frame, sei) => frames.push({ frame, sei })
   };
   const { StreamController } = f.load('stream/StreamController.ets');
@@ -232,7 +257,7 @@ test('signaling uses the task ID while outgoing frame SEI appends a consecutive 
     assert.deepEqual(remoteStreams, []);
     assert.deepEqual([...timers.values()].map(t => t.ms), [30000]);
     const landscape = new f.format.constructor(f.format.height, f.format.width, f.format.fps);
-    manager.updateVideoFormat(landscape);
+    await manager.updateVideoFormat(landscape);
     assert.equal(messages.at(-1).params.face_replace, true);
     assert.deepEqual(messages.at(-1).params.size, [landscape.width, landscape.height]);
     assert.equal(messages.at(-1).params.prompt, 'prompt');
@@ -243,9 +268,9 @@ test('signaling uses the task ID while outgoing frame SEI appends a consecutive 
     assert.equal(await starting, task);
     assert.deepEqual(mediaStarts, [task]);
     assert.deepEqual(mediaFormats.at(-1), landscape);
-    manager.update(task, f.format, new f.Context('changed'), false);
+    await manager.update(task, f.format, new f.Context('changed'), false);
     assert.equal(messages.at(-1).params.face_replace, false);
-    manager.updateVideoFormat(landscape);
+    await manager.updateVideoFormat(landscape);
     assert.equal(messages.at(-1).params.face_replace, false);
     assert.equal(messages.at(-1).params.prompt, 'changed');
     assert.deepEqual(messages.at(-1).params.size, [landscape.width, landscape.height]);

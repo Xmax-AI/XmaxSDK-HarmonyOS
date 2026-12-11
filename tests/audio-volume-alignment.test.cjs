@@ -190,7 +190,7 @@ function streamFixture() {
     } } },
     XmaxLogger: logger,
     RoomController: { RoomController: class {
-      async join() {} async leave() {} startGeneration() {} stopGeneration() {}
+      async join() {} async leave() {} async startGeneration() {} stopGeneration() {}
     } },
     QualityController: { QualityController: class { setUplinkVideoStatisticsEnabled() {} setDownlinkVideoStatisticsUser() {} setAdaptiveQualityListener() {} resetQualitySamples() {} resetQuality() {} } },
     EncodingController: { EncodingController: class {} }

@@ -13,6 +13,7 @@ import { UplinkVideoStatisticsListener, DownlinkVideoStatisticsListener } from '
 import { RealtimeMediaFrameListener } from '../../service/realtime/RealtimeMediaFrame';
 import { image } from '@kit.ImageKit';
 import { RealtimeCamera, RealtimeMicrophone } from '../../service/realtime/RealtimeCameraInputs';
+import { RealtimeCameraRatio } from '../../service/realtime/RealtimeCameraRatio';
 import { RealtimeCameraRotation } from '../../service/realtime/RealtimeCameraRotation';
 import { RealtimeContext } from '../../service/realtime/RealtimeContext';
 import { RealtimeMediaStream } from '../../service/realtime/RealtimeMediaStream';
@@ -24,7 +25,6 @@ import {
   RealtimeStateListener
 } from '../../service/realtime/RealtimeState';
 import { RealtimeVideoFormat } from '../../service/realtime/RealtimeVideoFormat';
-import { RealtimeCameraRatio } from '../../service/realtime/RealtimeCameraRatio';
 import { RealtimeCameraZoom } from '../../service/realtime/RealtimeCameraZoom';
 import {
   LocalVideoPlaybackState,
@@ -425,9 +425,21 @@ export interface XmaxRealtimeManaging {
   close(): Promise<void>;
 
   /**
+   * Stops generation while retaining the RTC room and local preview.
+   *
+   * @param unpublishStream Whether to stop local audio and video publication and microphone
+   * capture. Defaults to true. To publish again, pass the local stream to startGeneration.
+   *
+   * @throws XmaxError If sending the stop signal or stopping local publication fails.
+   */
+  stopGeneration(
+    unpublishStream?: boolean
+  ): Promise<void>;
+
+  /**
    * Starts generation or updates conditions for the active task.
    *
-   * Requires an existing connection. New tasks await result confirmation and, unless static,
+   * Requires an open RTC connection and a published local stream. New tasks await result confirmation and, unless static,
    * first-frame readiness. Condition updates complete after signal submission, not after display.
    *
    * @param context The generation conditions, required for the first request.
@@ -458,6 +470,9 @@ export interface XmaxRealtimeManaging {
   /**
    * Connects the local stream if necessary, reuses connections, and updates active generation
    * conditions.
+   *
+   * The 30-second startup deadline begins at the call and includes connection and result readiness.
+   * A newer generation request cancels an unfinished one.
    *
    * @param localStream The current local stream owned by this manager.
    * @param context The initial conditions, required for the first request; omission reuses

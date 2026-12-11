@@ -8,6 +8,8 @@
 //  Copyright (c) 2026 XMAX.AI PTE. LTD.
 //
 
+import { RequestCancellation } from '../../foundation/runtime/RequestCancellation';
+
 /** An interface for Xmax API requests. */
 export interface ApiServicing {
 
@@ -27,12 +29,16 @@ export interface ApiServicing {
    *
    * @param path The request path.
    * @param body The request body.
+   * @param cancellation The optional owner of the HTTP request.
+   * @param timeoutMs The optional request timeout, in milliseconds.
    *
    * @returns The response data.
    */
   post<T>(
     path: string,
-    body?: Object
+    body?: Object,
+    cancellation?: RequestCancellation,
+    timeoutMs?: number
   ): Promise<T>;
 
   /**

@@ -10,6 +10,7 @@
 
 import { http } from '@kit.NetworkKit';
 import { ErrorMessageFormatter } from '../../foundation/errors/ErrorMessageFormatter';
+import { RequestCancellation } from '../../foundation/runtime/RequestCancellation';
 import { RuntimeInfo } from '../../foundation/runtime/RuntimeInfo';
 import {
   XmaxError,
@@ -79,17 +80,23 @@ export class ApiService implements ApiServicing {
    *
    * @param path The request path relative to the API base URL.
    * @param body The optional request body.
+   * @param cancellation The optional owner of the HTTP request.
+   * @param timeoutMs The optional request timeout, in milliseconds.
    *
    * @returns The parsed response data.
    */
   post<T>(
     path: string,
-    body?: Object
+    body?: Object,
+    cancellation?: RequestCancellation,
+    timeoutMs?: number
   ): Promise<T> {
     return this.request<T>(
       http.RequestMethod.POST,
       path,
-      body
+      body,
+      cancellation,
+      timeoutMs
     );
   }
 
@@ -134,14 +141,19 @@ export class ApiService implements ApiServicing {
    * @param method The HTTP method.
    * @param path The request path relative to the API base URL.
    * @param body The optional request body.
+   * @param cancellation The optional owner of the HTTP request.
+   * @param timeoutMs The request timeout, in milliseconds.
    *
    * @returns The parsed response data.
    */
   private async request<T>(
     method: http.RequestMethod,
     path: string,
-    body?: Object
+    body?: Object,
+    cancellation?: RequestCancellation,
+    timeoutMs: number = API_TIMEOUT_MS
   ): Promise<T> {
+    cancellation?.ensureActive();
     this.validateApiKey();
 
     const request: http.HttpRequest = http.createHttp();
@@ -155,7 +167,7 @@ export class ApiService implements ApiServicing {
         const extraData: string | undefined = body === undefined ?
           undefined : JSON.stringify(body);
 
-        result = await request.request(
+        const response: Promise<http.HttpResponse> = request.request(
           url,
           {
             method,
@@ -163,11 +175,15 @@ export class ApiService implements ApiServicing {
             extraData,
             expectDataType: http.HttpDataType.STRING,
             usingCache: false,
-            connectTimeout: API_TIMEOUT_MS,
-            readTimeout: API_TIMEOUT_MS
+            connectTimeout: timeoutMs,
+            readTimeout: timeoutMs
           }
         );
+        result = await (cancellation === undefined ? response : cancellation.wait(response));
       } catch (error) {
+        if (error instanceof XmaxError && error.code === XmaxErrorCode.CANCELLED) {
+          throw error;
+        }
         ApiLogger.logFailure(
           method,
           path,

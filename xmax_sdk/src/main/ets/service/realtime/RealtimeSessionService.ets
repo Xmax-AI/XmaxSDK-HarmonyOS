@@ -52,16 +52,20 @@ export class RealtimeSessionService implements RealtimeSessionServicing {
    * Creates a VeRTC session for a realtime generation model.
    *
    * @param model The generation model name sent when creating the server session.
+   * @param timeoutMs The remaining startup time, in milliseconds.
    *
    * @returns The created realtime session.
    */
   async createSession(
-    model: string
+    model: string,
+    timeoutMs?: number
   ): Promise<RealtimeSession> {
     const body: Record<string, string> = { 'model': model, 'provider': RTC_PROVIDER };
     const value = await this.apiService.post<Object>(
       '/session',
-      body
+      body,
+      undefined,
+      timeoutMs
     );
 
     return this.toSession(
@@ -293,7 +297,8 @@ export class RealtimeSessionService implements RealtimeSessionServicing {
       userId,
       status,
       connection,
-      closeReason
+      closeReason,
+      this.readString(record, 'modelUid')
     );
   }
 

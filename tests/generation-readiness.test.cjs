@@ -7,9 +7,9 @@ const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(
 const outcome = promise => promise.then(value => ({ value }), error => ({ error }));
 
 function fixture(t, timingOptions = {}) {
-  const timers = new Map(), events = [], messages = [], observations = [], errors = [], timingLogs = [];
+  const timers = new Map(), events = [], messages = [], observations = [], errors = [], timingLogs = [], relays = [];
   let now = 0;
-  let timerId = 0, rtc, media;
+  let timerId = 0, rtc, media, sessions;
   let Track, Format, MediaStream;
   class FakeRtc {
     constructor() { rtc = this; }
@@ -29,34 +29,51 @@ function fixture(t, timingOptions = {}) {
     bindRemoteVideo() { events.push('bind-surface'); }
     unbindRemoteVideo() {}
     async joinRoom() {
+      this.joins = (this.joins ?? 0) + 1;
       now += timingOptions.roomMs ?? 0;
       if (timingOptions.roomError) throw timingOptions.roomError;
     }
-    async leaveRoom() {}
-    publishLocalVideo() {}
-    unpublishLocalVideo() {}
-    unpublishLocalAudio() {}
+    async leaveRoom() { this.leaves = (this.leaves ?? 0) + 1; }
+    publishLocalVideo() { this.publications = (this.publications ?? 0) + 1; }
+    unpublishLocalVideo() { this.unpublications = (this.unpublications ?? 0) + 1; }
+    publishLocalAudio() { this.audioPublished = true; }
+    unpublishLocalAudio() { this.audioPublished = false; }
     setRemoteAudioVolume() { events.push('audio-volume'); }
-    subscribeRemoteAudio(user, enabled) { events.push(`audio:${user}:${enabled}`); }
+    subscribeRemoteAudio(user, enabled) {
+      events.push(`audio:${user}:${enabled}`);
+      if (enabled) now += timingOptions.audioActivationMs ?? 0;
+    }
     subscribeRemoteVideo(_user, enabled) { if (!enabled) this.rendered = false; }
     sendRoomMessage(text) {
       const event = JSON.parse(text);
       if (this.failTarget && event.event === 'change_target_size') throw this.failTarget;
+      if (this.failStop && event.event === 'stop') throw this.failStop;
+      if (this.failStart && event.event === 'start') throw this.failStart;
       messages.push(event);
       if (event.event === 'start') now += timingOptions.signalMs ?? 0;
+    }
+    async sendRoomCommand(text, cancellation) {
+      this.sendRoomMessage(text);
+      const { event, xid } = JSON.parse(text);
+      this.listener.onRoomSignalReceived('bot', JSON.stringify({ event: 'xid_ack', xid, count: 1, user_id: 'user' }));
+      if (event === 'start' && timingOptions.startSignalGate) await cancellation.wait(timingOptions.startSignalGate);
+    }
+    pushExternalVideoFrame(_frame, seiData) {
+      (this.sentVideoSei ??= []).push(seiData);
+      return this.acceptVideo !== false;
     }
   }
   class FakeMedia {
     constructor(_context, _rtc, stream) {
-      media = this; this.hasAudio = false;
+      media = this; this.hasAudio = timingOptions.hasAudio ?? false;
       const { InteractionController } = load('media/interaction/InteractionController.ets');
       this.interaction = new InteractionController((task, points) => stream.sendTracks(task, points));
     }
     get currentTrack() { return this.track ?? null; }
     setCameraPreviewReadyHandler(listener) { listener?.(); }
     get currentVideoFormat() { return this.track?.videoFormat; }
-    async createLocalCameraStream(format, position) {
-      this.track = new Track('local', format, position);
+    async createLocalCameraStream(format, configuration) {
+      this.track = new Track('local', format, configuration.camera?.cameraPosition ?? 'front');
       return new MediaStream('local', this.track);
     }
     async createLocalImageStream(_path) {
@@ -70,8 +87,8 @@ function fixture(t, timingOptions = {}) {
     submit(frame) { this.interaction.submit(frame); }
     setLocalAudioPreviewEnabled(enabled) { this.previewAudio = enabled; }
     updateCameraOrientation() {}
-    startMicrophoneCapture() {}
-    stopMicrophoneCapture() {}
+    startMicrophoneCapture() { this.microphoneCapturing = this.hasAudio; }
+    stopMicrophoneCapture() { this.microphoneCapturing = false; }
     prepareForClose() {}
     async stopLocalStream() { this.track = null; }
   }
@@ -82,7 +99,10 @@ function fixture(t, timingOptions = {}) {
     '@kit.ArkTS': { util: {
       generateRandomUUID: () => randomUUID(),
       Base64Helper: class { encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); } },
-      TextEncoder: class { encodeInto(text) { return new Uint8Array(Buffer.from(text)); } }
+      TextEncoder: class { encodeInto(text) { return new Uint8Array(Buffer.from(text)); } },
+      TextDecoder: { create: (encoding, options) => ({
+        decodeToString: bytes => new TextDecoder(encoding, options).decode(bytes)
+      }) }
     } },
     XmaxLogger: { XmaxLogger: { debug() {}, info(message, category, option) {
       if (category === 'Timing') timingLogs.push({ message: typeof message === 'function' ? message() : message, option });
@@ -90,16 +110,20 @@ function fixture(t, timingOptions = {}) {
     RtcManager: { RtcManager: FakeRtc }, MediaController: { MediaController: FakeMedia },
     RoomHeartbeat: { RoomHeartbeat: class { start() {} stop() {} } },
     RealtimeSessionService: { RealtimeSessionService: class {
-      async createSession() {
+      constructor() { sessions = this; }
+      async createSession(_model, timeoutMs) {
+        this.creates = (this.creates ?? 0) + 1;
+        (this.timeoutBudgets ??= []).push(timeoutMs);
         now += timingOptions.sessionMs ?? 0;
+        await timingOptions.sessionGate;
         if (timingOptions.sessionError) throw timingOptions.sessionError;
-        return { id: 'session', connection: {
+        return { id: 'session', modelId: 'model-instance', connection: {
         roomId: 'room', userId: 'user', token: 'test', botName: 'bot'
       } }; }
       startHeartbeat(id, _onFailure, graceSeconds) {
         events.push(`heartbeat:${id}:${graceSeconds}`);
       }
-      stopHeartbeat() {} async closeSession() {}
+      stopHeartbeat() {} async closeSession() { this.closes = (this.closes ?? 0) + 1; }
     } }
   }, {
     setTimeout: (callback, ms) => { timers.set(++timerId, { callback, ms }); return timerId; },
@@ -115,11 +139,17 @@ function fixture(t, timingOptions = {}) {
   const { RealtimeConnectionState: State } = load('service/realtime/RealtimeState.ets');
   const { RealtimeConfiguration } = load('core/realtime/RealtimeConfiguration.ets');
   const manager = new XmaxRealtimeManager({}, new RealtimeConfiguration(
-    'x2.1', timingOptions.isAdaptiveQualityEnabled ?? true), {});
+    timingOptions.model ?? 'x2.1', timingOptions.isAdaptiveQualityEnabled ?? true), {
+    async post(path, body, cancellation, timeoutMs) {
+      relays.push({ path, body, timeoutMs });
+      if (timingOptions.relay) return timingOptions.relay(body, cancellation);
+      throw new XmaxError(Code.NETWORK_ERROR, 'HTTP relay unavailable');
+    }
+  });
   manager.setStateListener(state => { events.push(`state:${state.connectionState}`); if (state.reason?.error) errors.push(state.reason.error); });
   const remote = new RemoteStream('room', 'bot');
   t.after(async () => { await manager.close(); assert.equal(timers.size, 0); });
-  return { load, rtc, media, manager, events, messages, observations, errors, timers, State, XmaxError, Code,
+  return { load, rtc, media, sessions, manager, events, messages, observations, errors, timers, State, Context, XmaxError, Code, relays,
     timingLogs, advance(ms) { now += ms; },
     remote, RemoteStream,
     async begin() {
@@ -139,38 +169,79 @@ function fixture(t, timingOptions = {}) {
   };
 }
 
-test('startup timing spans session creation, RTC join, signaling, matched SEI and usable first frame', async t => {
-  const f = fixture(t, { sessionMs: 10, roomMs: 20, signalMs: 2 });
+test('startup times session through first frame and excludes subsequent audio activation', async t => {
+  const f = fixture(t, { sessionMs: 10, roomMs: 20, signalMs: 2, audioActivationMs: 50 });
   const first = await f.begin();
   assert.deepEqual(f.timingLogs, []);
+  assert.deepEqual(f.sessions.timeoutBudgets, [30000]);
+  assert.equal(f.relays[0].timeoutMs, 29968);
   f.advance(100); f.sei(first.task); await settle();
   assert.deepEqual(f.timingLogs, []);
   f.advance(25); f.frame(); await first.pending;
   assert.equal(f.timingLogs.length, 1);
   assert.equal(f.timingLogs[0].option, 2);
   for (const detail of ['总耗时：157.0 ms',
-    '实时连接：30.0 ms', '等待生成结果流确认：102.0 ms',
-    '结果流确认到首帧就绪：25.0 ms']) assert.ok(f.timingLogs[0].message.includes(detail), detail);
+    '创建会话：10.0 ms', 'RTC 入房：20.0 ms', '提交开始信令：2.0 ms',
+    '等待远端流：100.0 ms', '等待首帧：25.0 ms']) assert.ok(f.timingLogs[0].message.includes(detail), detail);
   await f.manager.disconnect();
   const second = await f.begin();
   f.advance(10); f.sei(second.task); await settle();
   f.advance(3); f.frame(); await second.pending;
   assert.equal(f.timingLogs.length, 2);
   assert.match(f.timingLogs[1].message, /总耗时：45.0 ms/);
-  assert.match(f.timingLogs[1].message, /实时连接：30.0 ms/);
+  assert.match(f.timingLogs[1].message, /RTC 入房：20.0 ms/);
 });
 
-test('rejected concurrent calls and condition updates do not reset startup timing or produce extra reports', async t => {
+test('a newer generation request cancels pending generation and ignores the replaced task', async t => {
   const f = fixture(t), first = await f.begin();
-  const { RealtimeContext } = f.load('service/realtime/RealtimeContext.ets');
-  f.advance(50);
-  await assert.rejects(f.manager.startGeneration(new RealtimeContext('overlap')), { code: f.Code.INVALID_CONFIGURATION });
+  const next = outcome(f.manager.startGeneration(new f.Context('new generation')));
+  await settle();
+  assert.equal((await first.pending).error.code, f.Code.CANCELLED);
+  const task = f.messages.filter(message => message.event === 'start').at(-1).uid;
+  assert.notEqual(task, first.task);
   f.sei(first.task); await settle();
-  f.advance(10); f.frame(); await first.pending;
+  assert.equal(f.manager.currentState.connectionState, f.State.CONNECTED);
+  assert.deepEqual(f.timingLogs, []);
+  f.sei(task); await settle(); f.frame();
+  assert.equal((await next).error, undefined);
+  assert.equal(f.manager.currentState.taskId, task);
+  assert.equal(f.rtc.joins, 1);
+  await f.manager.startGeneration(new f.Context('update'));
   assert.equal(f.timingLogs.length, 1);
-  assert.match(f.timingLogs[0].message, /总耗时：60.0 ms/);
-  await f.manager.startGeneration(new RealtimeContext('update'));
-  assert.equal(f.timingLogs.length, 1);
+});
+
+test('X2.2 recovers over HTTP and still waits for the result frame before resolving startup', async t => {
+  const f = fixture(t, { model: 'x2.2', relay: ({ data }) => ({ xid: data.xid, accepted: false }) });
+  f.rtc.failStart = new f.XmaxError(f.Code.RTC_ERROR, 'RTC start failed');
+  const first = await f.begin();
+  const start = f.relays[0];
+  assert.equal(start.path, '/client-event/relay');
+  assert.equal(start.body.modelId, 'model-instance');
+  assert.equal(start.body.sessionId, 'session');
+  assert.equal(start.body.data.event, 'start');
+  assert.equal(f.manager.currentState.connectionState, f.State.CONNECTED);
+  f.sei(start.body.data.uid); await settle();
+  assert.equal(f.manager.currentState.connectionState, f.State.CONNECTED);
+  f.frame();
+  assert.ok((await first.pending).value);
+
+  await f.manager.startGeneration(new f.Context('updated'));
+  f.rtc.failTarget = new f.XmaxError(f.Code.RTC_ERROR, 'RTC size change failed');
+  const { RealtimeQualityLevel: Level } = f.load('stream/quality/RealtimeQualityLevel.ets');
+  await f.manager.setDownlinkQualityLevel(Level.L3);
+  assert.equal(f.manager.downlinkQualityLevel, Level.L3);
+  assert.deepEqual(f.relays.map(({ body }) => body.data.event), ['start', 'change_condition', 'change_target_size']);
+  assert.equal(f.relays[1].timeoutMs, 30000);
+  assert.equal(f.relays[2].timeoutMs, undefined);
+});
+
+test('a custom model using X2.2 media settings sends each command over RTC only', async t => {
+  const f = fixture(t, { model: 'x2.2-custom' });
+  await generated(f);
+  await f.manager.startGeneration(new f.Context('updated'));
+  assert.deepEqual(f.relays, []);
+  assert.deepEqual(f.messages.filter(message => message.xid).map(message => message.event), ['start', 'change_condition']);
+  assert.equal(f.timers.size, 0);
 });
 
 test('cancelled startup emits no timing report and a retry ignores the old task SEI', async t => {
@@ -186,17 +257,18 @@ test('cancelled startup emits no timing report and a retry ignores the old task 
   f.advance(5); f.frame(); await second.pending;
   assert.equal(f.timingLogs.length, 1);
   assert.match(f.timingLogs[0].message, /总耗时：35.0 ms/);
-  assert.match(f.timingLogs[0].message, /等待生成结果流确认：30.0 ms/);
+  assert.match(f.timingLogs[0].message, /等待远端流：30.0 ms/);
 });
 
 test('generation confirmation and first-frame timeouts report the correct stage without changing the error', async t => {
   for (const [matched, milliseconds, stage] of [
-    [false, 30000, '正在等待生成结果流确认'], [true, 10000, '结果流已确认，正在等待首帧']
+    [false, 30000, '等待远端流'], [true, 30000, '等待首帧']
   ]) {
     const f = fixture(t), first = await f.begin();
     if (matched) { f.sei(first.task); await settle(); }
     f.advance(milliseconds); f.runTimer(milliseconds);
     const result = await first.pending;
+    await settle();
     assert.equal(result.error.code, f.Code.TIMEOUT);
     assert.equal(f.errors[0], result.error);
     assert.equal(f.timingLogs.length, 1);
@@ -207,7 +279,7 @@ test('generation confirmation and first-frame timeouts report the correct stage 
 });
 
 test('session and room failures report their connection stage after cleanup', async t => {
-  for (const [field, stage] of [['sessionError', '服务端会话创建'], ['roomError', '正在连接 RTC 房间']]) {
+  for (const [field, stage] of [['sessionError', '创建会话'], ['roomError', 'RTC 入房']]) {
     const options = { sessionMs: 10, roomMs: 20 };
     const f = fixture(t, options);
     const error = new f.XmaxError(f.Code.NETWORK_ERROR, 'connection failed');
@@ -243,7 +315,7 @@ test('GENERATING and one-call return wait for a usable frame without requiring a
   assert.equal(f.events.includes('audio:bot:true'), false);
   assert.equal(f.events.some(event => event.startsWith('heartbeat:')), false);
   assert.equal(returned, false);
-  assert.deepEqual([...f.timers.values()].map(timer => timer.ms), [10000]);
+  assert.deepEqual([...f.timers.values()].map(timer => timer.ms), [30000]);
   f.frame(new f.RemoteStream('room', 'other'));
   f.frame(new f.RemoteStream('other-room', 'bot'));
   await settle();
@@ -261,6 +333,156 @@ test('GENERATING and one-call return wait for a usable frame without requiring a
   assert.equal(f.timers.size, 0);
 });
 
+test('the startup deadline includes session creation and does not admit late connection results', async t => {
+  let allowCreation;
+  const sessionGate = new Promise(resolve => { allowCreation = resolve; });
+  const f = fixture(t, { sessionGate });
+  const { pending } = await f.begin();
+  assert.equal(f.manager.currentState.connectionState, f.State.CONNECTING);
+
+  f.advance(30000);
+  f.runTimer(30000);
+  const result = await pending;
+  assert.equal(result.error.code, f.Code.TIMEOUT);
+  assert.match(result.error.message, /creating the session/);
+  assert.equal(f.manager.currentState.connectionState, f.State.DISCONNECTING);
+  assert.equal(f.rtc.joins, undefined);
+
+  allowCreation();
+  await settle();
+  assert.equal(f.sessions.closes, 1);
+  assert.equal(f.rtc.joins, undefined);
+  assert.equal(f.manager.currentState.connectionState, f.State.READY);
+  assert.equal(f.errors[0], result.error);
+  assert.equal(f.messages.length, 0);
+});
+
+test('expiry while waiting for predecessor cleanup reports its own stage and duration', async t => {
+  let releaseSession;
+  const sessionGate = new Promise(resolve => { releaseSession = resolve; });
+  const f = fixture(t, { sessionGate });
+  const first = await f.begin();
+  const second = outcome(f.manager.startGeneration(new f.Context('replacement')));
+  try {
+    f.advance(30000);
+    f.runTimer(30000);
+    const error = (await second).error;
+    assert.equal(error.code, f.Code.TIMEOUT);
+    assert.match(error.message, /waiting for the previous request to finish cleanup/);
+    assert.equal(f.timingLogs.length, 1);
+    assert.match(f.timingLogs[0].message, /停留阶段：等待上一轮清理/);
+    assert.match(f.timingLogs[0].message, /等待上一轮清理：30000.0 ms/);
+  } finally {
+    releaseSession();
+    assert.equal((await first.pending).error.code, f.Code.CANCELLED);
+  }
+});
+
+test('early result metadata cannot move the timeline past an unsubmitted start command', async t => {
+  const f = fixture(t, { startSignalGate: new Promise(() => {}) });
+  const first = await f.begin();
+  f.sei(first.task);
+  f.frame();
+  await settle();
+  f.advance(30000);
+  f.runTimer(30000);
+  const error = (await first.pending).error;
+  assert.equal(error.code, f.Code.TIMEOUT);
+  assert.match(error.message, /submitting the start command/);
+  assert.match(f.timingLogs[0].message, /停留阶段：提交开始信令/);
+  assert.doesNotMatch(f.timingLogs[0].message, /等待首帧/);
+});
+
+test('stopping generation preserves the RTC room and republishes the same preview for the next task', async t => {
+  const f = fixture(t, { hasAudio: true }), first = await f.begin();
+  f.sei(first.task); await settle(); f.frame();
+  await first.pending;
+  const track = f.media.track;
+  const sessionId = f.manager.currentState.sessionId;
+
+  await f.manager.stopGeneration();
+  assert.equal(f.manager.currentState.connectionState, f.State.CONNECTED);
+  assert.equal(f.manager.currentState.sessionId, sessionId);
+  assert.equal(f.media.track, track);
+  assert.equal(f.rtc.unpublications, 1);
+  assert.equal(f.rtc.audioPublished, false);
+  assert.equal(f.media.microphoneCapturing, false);
+  assert.equal(f.rtc.leaves, undefined);
+  assert.equal(f.sessions.closes, undefined);
+  assert.equal(f.messages.at(-1).event, 'stop');
+  await assert.rejects(f.manager.startGeneration(new f.Context('prompt')),
+    { code: f.Code.INVALID_CONFIGURATION });
+
+  const next = await f.begin();
+  assert.equal(f.rtc.joins, 1);
+  assert.equal(f.sessions.creates, 1);
+  assert.equal(f.rtc.publications, 2);
+  assert.equal(f.rtc.audioPublished, true);
+  assert.equal(f.media.microphoneCapturing, true);
+  f.sei(next.task); await settle(); f.frame();
+  assert.ok((await next.pending).value.videoTrack);
+});
+
+test('a generation-only stop during first-frame wait can retain local publication', async t => {
+  const f = fixture(t), first = await f.begin();
+  f.sei(first.task); await settle();
+  await f.manager.stopGeneration(false);
+  assert.equal((await first.pending).error.code, f.Code.CANCELLED);
+  assert.equal(f.manager.currentState.connectionState, f.State.CONNECTED);
+  assert.equal(f.rtc.unpublications, undefined);
+  f.sei(first.task); await settle();
+  assert.equal(f.manager.currentState.connectionState, f.State.CONNECTED);
+
+  const next = outcome(f.manager.startGeneration(new f.Context('second')));
+  await settle();
+  const task = f.messages.filter(message => message.event === 'start').at(-1).uid;
+  assert.notEqual(task, first.task);
+  f.sei(task); await settle(); f.frame();
+  assert.equal((await next).error, undefined);
+  assert.equal(f.sessions.creates, 1);
+  assert.equal(f.rtc.publications, 1);
+});
+
+test('a failed stop signal during startup closes the session and reports the error', async t => {
+  const f = fixture(t), first = await f.begin();
+  f.sei(first.task); await settle();
+  const failure = new f.XmaxError(f.Code.RTC_ERROR, 'stop submission failed');
+  f.rtc.failStop = failure;
+  await assert.rejects(f.manager.stopGeneration(false), error => error === failure);
+  assert.ok((await first.pending).error);
+  assert.equal(f.sessions.closes, 1);
+  assert.equal(f.rtc.leaves, 1);
+  assert.equal(f.manager.currentState.connectionState, f.State.READY);
+  assert.equal(f.manager.currentState.reason.error, failure);
+  assert.ok(f.media.track);
+});
+
+test('a failed start after republishing leaves the room open for a retry', async t => {
+  const f = fixture(t), first = await f.begin();
+  f.sei(first.task); await settle(); f.frame();
+  assert.ok((await first.pending).value);
+  const sessionId = f.manager.currentState.sessionId;
+  await f.manager.stopGeneration();
+
+  const failure = new f.XmaxError(f.Code.RTC_ERROR, 'start submission failed');
+  f.rtc.failStart = failure;
+  const failed = await f.begin();
+  f.runTimer(6000);
+  assert.equal((await failed.pending).error, failure);
+  assert.equal(f.manager.currentState.connectionState, f.State.CONNECTED);
+  assert.equal(f.manager.currentState.sessionId, sessionId);
+  assert.equal(f.rtc.leaves, undefined);
+
+  f.rtc.failStart = undefined;
+  const retry = outcome(f.manager.startGeneration());
+  await settle();
+  const task = f.messages.filter(message => message.event === 'start').at(-1).uid;
+  assert.notEqual(task, first.task);
+  f.sei(task); await settle(); f.frame();
+  assert.equal((await retry).error, undefined);
+  assert.equal(f.sessions.creates, 1);
+});
+
 test('an immediate frame after SEI is remembered until Core starts waiting', async t => {
   const f = fixture(t), { pending, task } = await f.begin();
   f.sei(task); f.frame();
@@ -268,12 +490,13 @@ test('an immediate frame after SEI is remembered until Core starts waiting', asy
   assert.equal(f.timers.size, 0);
 });
 
-test('10-second first-frame timeout stops the task, restores preview audio and allows retry', async t => {
+test('startup deadline while waiting for the first frame stops the task, restores preview audio and allows retry', async t => {
   const f = fixture(t), first = await f.begin();
-  f.sei(first.task); await settle(); f.runTimer(10000);
+  f.sei(first.task); await settle(); f.runTimer(30000);
   const failure = (await first.pending).error;
   assert.equal(failure.code, f.Code.TIMEOUT);
-  assert.equal(failure.message, 'Remote video first frame timed out');
+  await settle();
+  assert.match(failure.message, /waiting for the first frame/);
   assert.deepEqual(f.errors, [failure]);
   assert.equal(f.manager.currentState.connectionState, f.State.READY);
   assert.equal(f.messages.at(-1).event, 'stop');
@@ -495,7 +718,7 @@ for (const action of ['disconnect', 'close']) {
     const makeAudio = () => new RtcRemoteAudioFrame(new Uint8Array(960), 48000, 1, 480, 1000000);
     let copies = 0;
     const audio = () => f.rtc.audioFrameListener(f.remote, () => { copies++; return makeAudio(); });
-    f.manager.setRemoteMediaFrameListener(frame => delivered.push(frame));
+    await f.manager.setRemoteMediaFrameListener(frame => delivered.push(frame));
 
     const first = await f.begin(); f.sei(first.task); f.frame(f.remote, makeVideo);
     await settle(); assert.ok(!(await first.pending).error);
@@ -516,7 +739,7 @@ for (const action of ['disconnect', 'close']) {
     assert.equal(delivered.length, 4);
     assert.notEqual(delivered[2].streamId, oldId);
     assert.ok(delivered.slice(2).every(frame => frame.isDiscontinuous));
-    f.manager.setRemoteMediaFrameListener(null);
+    await f.manager.setRemoteMediaFrameListener(null);
     assert.equal(f.rtc.audioObservations.at(-1).enabled, false);
   });
 }
@@ -698,7 +921,12 @@ for (const downlink of [false, true]) {
     const previous = remote.videoTrack.videoFormat;
     const error = new f.XmaxError(f.Code.RTC_ERROR, 'manual configuration failed');
     f.rtc[field] = error;
-    await assert.rejects(operation(Level.L3), failure => failure === error);
+    const rejected = assert.rejects(operation(Level.L3), failure => failure === error);
+    if (downlink) {
+      await settle();
+      f.runTimer(6000);
+    }
+    await rejected;
     assert.equal(f.manager.uplinkQualityLevel, Level.L2);
     assert.equal(f.manager.downlinkQualityLevel, Level.L2);
     assert.equal(remote.videoTrack.videoFormat, previous);
@@ -838,6 +1066,8 @@ test('return signal failure preserves expected dimensions and retries without di
   const previous = remote.videoTrack.videoFormat;
   f.rtc.failTarget = new f.XmaxError(f.Code.RTC_ERROR, 'send failed');
   await qualitySamples(f, 'UNKNOWN', 'BAD');
+  f.runTimer(6000);
+  await settle();
   assert.equal(f.manager.streamController.qualityConfiguration.downlinkLevel, 2);
   assert.equal(remote.videoTrack.videoFormat, previous);
   assert.equal(f.manager.currentState.taskId, task);
@@ -973,7 +1203,7 @@ test('static task confirmation does not replay early drags and enables subsequen
   assert.equal(f.manager.currentState.connectionState, f.State.GENERATING);
   const timing = f.timingLogs.at(-1).message;
   assert.match(timing, /静态生成任务确认耗时/);
-  assert.doesNotMatch(timing, /首帧就绪/);
+  assert.doesNotMatch(timing, /等待首帧/);
 });
 
 test('static server acknowledgement enables live tracks without SEI and late SEI binds video once', async t => {

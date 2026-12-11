@@ -125,7 +125,7 @@ function managerFixture(modelName = 'x2.1') {
     completeQuality(...args) { this.quality.completeQuality(...args); }
     resetQualitySamples() { this.quality.resetQualitySamples(); }
     setVideoEncoderConfig(format) { (calls.encodings ??= []).push(format); }
-    changeTargetSize(task, size) { (calls.targets ??= []).push({ task, size }); }
+    async changeTargetSize(task, size) { (calls.targets ??= []).push({ task, size }); }
 
     get remoteAudioVolume() { return this.volume ?? 1; }
     setRemoteAudioVolume(value) { this.volume = value; }
@@ -133,10 +133,12 @@ function managerFixture(modelName = 'x2.1') {
       ensure();
       if (beforePublish) await beforePublish();
       ensure();
-      this.published = true;
+      this.publishLocalStream();
     }
+    async disconnect() { this.stopGeneration(''); this.unpublishLocalStream(); this.quality.resetQuality(); }
     hasLocalPublication() { return this.published === true; }
-    async disconnect() { this.stopGeneration(''); this.quality.resetQuality(); }
+    publishLocalStream() { this.published = true; }
+    unpublishLocalStream() { this.published = false; }
     activateRemoteAudio() {}
     beginGeneration(task, format, context, faceRestoration, _targetSize, _padding, extraParams) {
       this.currentGenerationTaskId = task;
@@ -146,7 +148,7 @@ function managerFixture(modelName = 'x2.1') {
       if (autoConfirm) gate.resolve();
       return gate.promise;
     }
-    updateGeneration(task, format, context, faceRestoration, _targetSize, _padding, extraParams) {
+    async updateGeneration(task, format, context, faceRestoration, _targetSize, _padding, extraParams) {
       calls.updates.push({ task, format, context, faceRestoration, extraParams });
     }
     stopGeneration(task) {
@@ -358,10 +360,10 @@ test('camera format failures preserve READY and closing cancels pending format u
 
 test('manager delegates unified media registration and removal without starting a session', async () => {
   const f = managerFixture(), listener = () => {};
-  f.manager.setRemoteMediaFrameListener(listener);
+  await f.manager.setRemoteMediaFrameListener(listener);
   assert.equal(f.calls.mediaListener, listener);
   assert.deepEqual(f.calls.sessions, []);
-  f.manager.setRemoteMediaFrameListener(null);
+  await f.manager.setRemoteMediaFrameListener(null);
   assert.equal(f.calls.mediaListener, null);
   await f.manager.close();
 });
@@ -561,7 +563,6 @@ test('one-call generation connects on demand, reuses its remote track and suppor
   assert.equal(f.calls.updates[0].context.prompt, 'updated');
   assert.equal(f.calls.starts[0].format, local.videoTrack.videoFormat);
   assert.equal(f.calls.starts[0].format.width, 1080);
-  assert.equal(typeof f.manager.stopGeneration, 'undefined');
   await f.manager.disconnect();
   await assert.rejects(f.manager.startGeneration(local), { code: 'INVALID_CONFIGURATION' });
   const reconnected = await f.manager.connect(local);
@@ -579,6 +580,28 @@ test('a custom model ID opens the session unchanged using X2.2 local media setti
   assert.deepEqual(f.calls.sessions, [modelId]);
   assert.equal(f.calls.starts[0].format.width, 1080);
   assert.equal(f.calls.starts[0].format.height, 1920);
+  await f.manager.close();
+});
+
+test('camera ratios preserve encoder settings and rotation retains active generation', async () => {
+  const f = managerFixture('x2.2-flash');
+  const { RealtimeCameraRatio: Ratio } = f.load('service/realtime/RealtimeCameraRatio.ets');
+  const { RealtimeCameraRotation: Rotation } = f.load('service/realtime/RealtimeCameraRotation.ets');
+  const local = await f.manager.createLocalCameraStream(new f.Format(704, 1280, 24, 200, 3000));
+  await f.manager.updateCameraFormat(Ratio.RATIO_16_9);
+  assert.deepEqual(f.manager.currentCameraFormat, new f.Format(1280, 704, 24, 200, 3000));
+  await f.manager.startGeneration(local, new f.Context('prompt'));
+  const task = f.manager.currentState.taskId;
+  await f.manager.setCameraRotation(Rotation.ROTATION_90);
+  assert.equal(f.media.rotation, 90);
+  assert.equal(f.manager.currentState.taskId, task);
+  await assert.rejects(f.manager.switchCamera('back'), { code: 'OPERATION_NOT_ALLOWED' });
+  await assert.rejects(f.manager.switchMicrophone(), { code: 'OPERATION_NOT_ALLOWED' });
+  await f.manager.stopGeneration(false);
+  const switched = await f.manager.switchCamera('back');
+  assert.equal(switched.videoTrack, local.videoTrack);
+  assert.equal(switched.videoTrack.cameraDevice.id, 'back');
+  assert.deepEqual(f.calls.sessions, ['x2.2-flash']);
   await f.manager.close();
 });
 

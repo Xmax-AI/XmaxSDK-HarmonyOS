@@ -14,6 +14,7 @@ import { AudioFrame } from '../media/audio/AudioFrame';
 import { CameraPosition } from '../media/camera/CameraPosition';
 import { VideoFrame } from '../media/video/VideoFrame';
 import { VideoContentMode } from '../media/video/VideoContentMode';
+import { RequestCancellation } from '../runtime/RequestCancellation';
 import { RemoteStream } from './RemoteStream';
 import { RoomJoinConfiguration } from './RoomJoinConfiguration';
 import { RtcEventListener } from './RtcEventListener';
@@ -114,7 +115,7 @@ export interface RtcManaging {
    *
    * @param frame The video frame.
    * @param seiData The metadata sent with the video frame.
-   * @returns Whether RTC accepted the frame.
+   * @returns Whether the RTC engine accepted the frame.
    */
   pushExternalVideoFrame(
     frame: VideoFrame,
@@ -308,6 +309,12 @@ export interface RtcManaging {
   sendRoomMessage(
     message: string
   ): void;
+
+  /** Sends a generation command and waits for the RTC transport result. */
+  sendRoomCommand(
+    message: string,
+    cancellation: RequestCancellation
+  ): Promise<void>;
 
   /**
    * Sets the RTC event listener.

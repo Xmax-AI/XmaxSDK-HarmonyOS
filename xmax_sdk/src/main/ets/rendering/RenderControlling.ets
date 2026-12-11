@@ -42,7 +42,7 @@ export interface RenderControlling {
   ): void;
 
   /** Waits for a usable frame after the current SEI match, rejecting on timeout or stream removal. */
-  waitUntilRemoteFrameReady(): Promise<void>;
+  waitUntilRemoteFrameReady(useFrameTimeout?: boolean): Promise<void>;
 
   /**
    * Ends a startup frame wait immediately on a fatal asynchronous error.

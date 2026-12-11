@@ -157,9 +157,6 @@ function connectionFixture() {
   const load = loadEts({
     '@ohos.systemDateTime': { default: { TimeType: { ACTIVE: 0 }, getUptime: () => now } },
     XmaxLogger: { XmaxLogger: { error() {} } },
-    RealtimeTiming: { RealtimeTiming: class {
-      beginConnection() {} beginSessionCreation() {} finishSessionCreation() {} finishConnection() {}
-    } },
     RealtimeSessionService: { RealtimeSessionService: class {
       async createSession() { return { id: `session-${++count}`, connection: { botName: 'bot' } }; }
       startHeartbeat(id, onFailure, graceSeconds) { calls.push({ id, onFailure, graceSeconds }); }

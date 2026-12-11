@@ -325,7 +325,7 @@ export class RenderController implements RenderControlling {
   }
 
   /** Waits for a usable frame after the current SEI match, rejecting on timeout or stream removal. */
-  waitUntilRemoteFrameReady(): Promise<void> {
+  waitUntilRemoteFrameReady(useFrameTimeout: boolean = true): Promise<void> {
     if (this.remoteStream === null) {
       return Promise.reject(new XmaxError(
         XmaxErrorCode.CANCELLED,
@@ -347,17 +347,16 @@ export class RenderController implements RenderControlling {
         reject
       );
       this.remoteFrameWaiters.add(waiter);
-      waiter.timer = setTimeout(
-        (): void => {
+      if (useFrameTimeout) {
+        waiter.timer = setTimeout((): void => {
           if (this.remoteFrameWaiters.has(waiter)) {
             this.failRemoteFrameWait(new XmaxError(
               XmaxErrorCode.TIMEOUT,
               'Remote video first frame timed out'
             ));
           }
-        },
-        REMOTE_FRAME_TIMEOUT_MS
-      );
+        }, REMOTE_FRAME_TIMEOUT_MS);
+      }
     });
   }
 

@@ -53,6 +53,7 @@ import { XmaxLogger } from '../logging/XmaxLogger';
 import { CameraPosition } from '../media/camera/CameraPosition';
 import { VideoFrame } from '../media/video/VideoFrame';
 import { VideoContentMode } from '../media/video/VideoContentMode';
+import { RequestCancellation } from '../runtime/RequestCancellation';
 import { RemoteStream } from './RemoteStream';
 import { RoomJoinConfiguration } from './RoomJoinConfiguration';
 import {
@@ -72,6 +73,7 @@ import { RtcVideoConverter } from './RtcVideoConverter';
 import { VideoEncodingConfiguration } from './VideoEncodingConfiguration';
 
 const JOIN_TIMEOUT_MS: number = 15000;
+const ROOM_MESSAGE_TIMEOUT_MS: number = 15000;
 const SNAPSHOT_TIMEOUT_MS: number = 1500;
 
 /** Room event fields used for log formatting. */
@@ -128,6 +130,9 @@ class RemoteSnapshotRequest {
   }
 }
 
+/** Completes a room message when VeRTC reports its send result. */
+type RoomMessageResult = (error: XmaxError | null) => void;
+
 /** An adapter for third-party RTC engines, rooms, media transport, and rendering. */
 export class RtcManager implements RtcManaging {
 
@@ -154,6 +159,9 @@ export class RtcManager implements RtcManaging {
 
   /** Cancels the pending RTC room join. */
   private pendingJoinCancellation: (() => void) | null = null;
+
+  /** The pending VeRTC send results for generation commands. */
+  private readonly roomMessageResults: Map<number, RoomMessageResult> = new Map();
 
   // Room event listener
 
@@ -560,7 +568,6 @@ export class RtcManager implements RtcManaging {
    *
    * @param frame The neutral video frame.
    * @param seiData The metadata sent with the video frame.
-   * @returns Whether RTC accepted the frame.
    */
   pushExternalVideoFrame(
     frame: VideoFrame,
@@ -704,6 +711,9 @@ export class RtcManager implements RtcManaging {
    */
   async leaveRoom(): Promise<void> {
     this.stopRemoteAudioObservation();
+    const roomClosed = new XmaxError(XmaxErrorCode.CANCELLED, 'RTC room closed during command delivery');
+    this.roomMessageResults.forEach((complete: RoomMessageResult): void => complete(roomClosed));
+    this.roomMessageResults.clear();
     this.snapshotRequests.forEach((request: RemoteSnapshotRequest): void => {
       clearTimeout(request.timer);
       request.reject(new XmaxError(
@@ -757,7 +767,7 @@ export class RtcManager implements RtcManaging {
   /** Unpublishes primary video if a room exists. */
   unpublishLocalVideo(): void {
     if (this.room !== null) {
-      this.room.publishStreamVideo(false);
+      this.checkResult(this.room.publishStreamVideo(false), 'unpublishStreamVideo');
     }
   }
 
@@ -772,7 +782,7 @@ export class RtcManager implements RtcManaging {
   /** Unpublishes local audio if a room exists. */
   unpublishLocalAudio(): void {
     if (this.room !== null) {
-      this.room.publishStreamAudio(false);
+      this.checkResult(this.room.publishStreamAudio(false), 'unpublishStreamAudio');
     }
   }
 
@@ -1253,6 +1263,39 @@ export class RtcManager implements RtcManaging {
     );
   }
 
+  /** Sends a command and waits for its VeRTC message result. */
+  async sendRoomCommand(
+    message: string,
+    cancellation: RequestCancellation
+  ): Promise<void> {
+    cancellation.ensureActive();
+    const id: number = this.requireRoom().sendRoomMessage(message);
+    this.checkResult(id, 'sendRoomMessage');
+
+    let complete: RoomMessageResult = (_error: XmaxError | null): void => {};
+    const result = new Promise<void>((resolve: () => void, reject: (error: XmaxError) => void): void => {
+      complete = (error: XmaxError | null): void => {
+        if (error === null) {
+          resolve();
+        } else {
+          reject(error);
+        }
+      };
+    });
+    this.roomMessageResults.set(id, complete);
+    const timer: number = setTimeout((): void => {
+      complete(new XmaxError(XmaxErrorCode.TIMEOUT, 'Timed out waiting for RTC command send result'));
+    }, ROOM_MESSAGE_TIMEOUT_MS);
+    try {
+      await cancellation.wait(result);
+    } finally {
+      clearTimeout(timer);
+      if (this.roomMessageResults.get(id) === complete) {
+        this.roomMessageResults.delete(id);
+      }
+    }
+  }
+
   /**
    * Sets media publication and SEI event delivery.
    *
@@ -1283,6 +1326,18 @@ export class RtcManager implements RtcManaging {
   private bindRoomEvents(
     room: RTCRoom
   ): void {
+    room.on(
+      'onRoomMessageSendResult',
+      (id: number, status: number): void => {
+        if (this.room === room) {
+          this.roomMessageResults.get(id)?.(status === 0 ? null : new XmaxError(
+            XmaxErrorCode.RTC_ERROR,
+            `RTC command delivery failed: ${status}`
+          ));
+        }
+      }
+    );
+
     room.on(
       'onRoomMessageReceived',
       (userId: string, message: string): void => {

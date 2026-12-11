@@ -48,6 +48,7 @@ test('business models, timing, raw pixels and lifecycle management have one cano
   const moves = [
     ['core/realtime/RealtimeModel.ets', 'service/realtime/RealtimeModel.ets'],
     ['core/realtime/RealtimeTiming.ets', 'service/realtime/RealtimeTiming.ets'],
+    ['core/realtime/RealtimeStartup.ets', 'service/realtime/RealtimeStartup.ets'],
     ['service/realtime/RealtimeMediaSource.ets', 'service/media/RealtimeMediaSource.ets'],
     ['service/realtime/RealtimeVideoFrame.ets', 'foundation/media/video/RealtimeVideoFrame.ets'],
     ['core/realtime/RealtimeCoordinator.ets', 'core/realtime/XmaxRealtimeLifecycleManager.ets']
@@ -61,5 +62,5 @@ test('business models, timing, raw pixels and lifecycle management have one cano
   assert.match(entry, /export\s*\{\s*RealtimeModel,\s*ModelDefinition,\s*RealtimeModels\s*\}\s*from\s*'\.\/src\/main\/ets\/service\/realtime\/RealtimeModel'/);
   assert.match(entry, /export\s*\{\s*RealtimeMediaSource\s*\}\s*from\s*'\.\/src\/main\/ets\/service\/media\/RealtimeMediaSource'/);
   assert.match(entry, /export\s*\{\s*RealtimeVideoFrame\s*\}\s*from\s*'\.\/src\/main\/ets\/foundation\/media\/video\/RealtimeVideoFrame'/);
-  assert.doesNotMatch(entry, /XmaxRealtimeLifecycleManager|RealtimeTiming|XmaxLogLanguage/);
+  assert.doesNotMatch(entry, /XmaxRealtimeLifecycleManager|RealtimeStartup|RealtimeTiming|XmaxLogLanguage/);
 });

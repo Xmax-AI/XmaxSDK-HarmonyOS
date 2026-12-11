@@ -10,7 +10,6 @@
 
 import { RealtimeGenerationParameters } from '../../service/realtime/RealtimeGenerationOptions';
 import { ImageSize } from '../../service/media/ImageSize';
-import { RealtimeTiming } from '../../service/realtime/RealtimeTiming';
 import {
   XmaxError,
   XmaxErrorCode
@@ -18,13 +17,19 @@ import {
 import { XmaxLogger } from '../../foundation/logging/XmaxLogger';
 import { RoomJoinConfiguration } from '../../foundation/rtc/RoomJoinConfiguration';
 import { RtcManaging } from '../../foundation/rtc/RtcManaging';
+import { RequestCancellation } from '../../foundation/runtime/RequestCancellation';
 import { RealtimeContext } from '../../service/realtime/RealtimeContext';
+import { RealtimeEventRelayService } from '../../service/realtime/RealtimeEventRelayService';
 import { RealtimePoint } from '../../service/realtime/RealtimePoint';
+import { RealtimeSession } from '../../service/realtime/RealtimeSession';
 import { RealtimeSessionConnection } from '../../service/realtime/RealtimeSessionConnection';
+import { RealtimeStartup } from '../../service/realtime/RealtimeStartup';
+import { RealtimeTimingStage } from '../../service/realtime/RealtimeTiming';
 import { RealtimeVideoFormat } from '../../service/realtime/RealtimeVideoFormat';
+import { RoomCommandController, RoomCommandKind, RoomCommandTransport } from './RoomCommandController';
 import { RoomEvent } from './RoomEvent';
 import { RoomHeartbeat } from './RoomHeartbeat';
-import { RoomControlling } from './RoomControlling';
+import { RoomControlling, RoomMessageFields } from './RoomControlling';
 
 /** Room event fields used for log formatting. */
 interface LoggedRoomEvent {
@@ -48,27 +53,33 @@ export class RoomController implements RoomControlling {
   /** The room heartbeat scheduler. */
   private readonly heartbeat: RoomHeartbeat;
 
-  /** The shared connection and generation startup timing recorder. */
-  private readonly timing: RealtimeTiming;
+  /** The HTTP command relay for models supporting redundant signaling. */
+  private readonly relayService?: RealtimeEventRelayService;
 
-  // Local room user identity
+  /** Generation commands belonging to the current room. */
+  private commands: RoomCommandController | null = null;
+
+  // Room user identities
 
   /** The current room's local user identifier. */
   private localUserId: string = '';
+
+  /** The result publisher that can acknowledge commands, when provided by the session. */
+  private botName: string = '';
 
   /**
    * Creates a room controller.
    *
    * @param rtcManager The RTC manager for room connections and messaging.
-   * @param timing The startup timing recorder shared with the realtime manager.
+   * @param relayService The optional relay for redundant generation commands.
    */
   constructor(
     rtcManager: RtcManaging,
-    timing: RealtimeTiming = new RealtimeTiming()
+    relayService?: RealtimeEventRelayService
   ) {
-    this.timing = timing;
     this.rtcManager = rtcManager;
     this.heartbeat = new RoomHeartbeat(rtcManager);
+    this.relayService = relayService;
   }
 
   /**
@@ -78,25 +89,35 @@ export class RoomController implements RoomControlling {
    *
    * @param connection The room connection information.
    * @param ensureActive The callback checking connection operation validity.
+   * @param session The server session and model instance receiving relayed commands.
+   * @param startup The generation request owning this room join, if any.
    */
   async join(
     connection: RealtimeSessionConnection,
-    ensureActive: () => void
+    ensureActive: () => void,
+    session?: RealtimeSession,
+    startup?: RealtimeStartup
   ): Promise<void> {
     ensureActive();
 
     this.heartbeat.stop();
+    this.commands?.close();
+    this.commands = null;
     this.localUserId = '';
+    this.botName = '';
 
-    this.timing.beginRoomJoin();
+    startup?.recordStage(RealtimeTimingStage.ROOM_JOIN);
     await this.rtcManager.joinRoom(new RoomJoinConfiguration(
       connection.roomId,
       connection.userId,
       connection.token
     ));
+    startup?.recordStage();
+    ensureActive();
 
-    this.timing.finishRoomJoin();
     this.localUserId = connection.userId;
+    this.botName = connection.botName ?? '';
+    this.commands = this.createCommands(session);
     this.heartbeat.start(connection.userId);
   }
 
@@ -107,9 +128,34 @@ export class RoomController implements RoomControlling {
    */
   async leave(): Promise<void> {
     this.heartbeat.stop();
+    this.commands?.close();
+    this.commands = null;
     this.localUserId = '';
+    this.botName = '';
 
     await this.rtcManager.leaveRoom();
+  }
+
+  /** Binds transport and relay routing to this joined room. */
+  private createCommands(
+    session?: RealtimeSession
+  ): RoomCommandController {
+    const service: RealtimeEventRelayService | undefined = this.relayService;
+    const relay: RoomCommandTransport | undefined = service === undefined ? undefined :
+      async (message: string, cancellation: RequestCancellation, timeoutMs?: number): Promise<void> => {
+        const modelId: string | undefined = session?.modelId;
+        if (session === undefined || modelId === undefined) {
+          throw new XmaxError(XmaxErrorCode.API_ERROR, 'Session does not contain a model instance ID for HTTP signaling relay');
+        }
+        await service.relay(session.id, modelId, message, cancellation, timeoutMs);
+      };
+    return new RoomCommandController(
+      (message: string, cancellation: RequestCancellation): Promise<void> => {
+        this.logSignal(message);
+        return this.rtcManager.sendRoomCommand(message, cancellation);
+      },
+      relay
+    );
   }
 
   /**
@@ -130,18 +176,18 @@ export class RoomController implements RoomControlling {
     faceRestoration: boolean = false,
     targetSize?: ImageSize,
     paddingContain: boolean = false,
-    extraParams?: RealtimeGenerationParameters
-  ): void {
-    this.send(RoomEvent.start(
-      this.requireUserId(),
+    extraParams?: RealtimeGenerationParameters,
+    ensureCurrent?: () => void,
+    startup?: RealtimeStartup
+  ): Promise<void> {
+    return this.sendCommand(
+      RoomCommandKind.START,
       taskId,
-      videoFormat,
-      context,
-      faceRestoration,
-      targetSize,
-      paddingContain,
-      extraParams
-    ));
+      (userId: string, xid: string): string =>
+        RoomEvent.start(userId, taskId, videoFormat, context, faceRestoration, targetSize, paddingContain, extraParams, xid),
+      ensureCurrent,
+      startup
+    );
   }
 
   /**
@@ -162,18 +208,18 @@ export class RoomController implements RoomControlling {
     faceRestoration: boolean = false,
     targetSize?: ImageSize,
     paddingContain: boolean = false,
-    extraParams?: RealtimeGenerationParameters
-  ): void {
-    this.send(RoomEvent.changeCondition(
-      this.requireUserId(),
+    extraParams?: RealtimeGenerationParameters,
+    ensureCurrent?: () => void,
+    startup?: RealtimeStartup
+  ): Promise<void> {
+    return this.sendCommand(
+      RoomCommandKind.CHANGE_CONDITION,
       taskId,
-      videoFormat,
-      context,
-      faceRestoration,
-      targetSize,
-      paddingContain,
-      extraParams
-    ));
+      (userId: string, xid: string): string =>
+        RoomEvent.changeCondition(userId, taskId, videoFormat, context, faceRestoration, targetSize, paddingContain, extraParams, xid),
+      ensureCurrent,
+      startup
+    );
   }
 
   /**
@@ -184,23 +230,71 @@ export class RoomController implements RoomControlling {
    */
   changeTargetSize(
     taskId: string,
-    targetSize: ImageSize
-  ): void {
-    this.send(RoomEvent.changeTargetSize(
-      this.requireUserId(),
+    targetSize: ImageSize,
+    ensureCurrent?: () => void
+  ): Promise<void> {
+    return this.sendCommand(
+      RoomCommandKind.CHANGE_TARGET_SIZE,
       taskId,
-      targetSize
-    ));
+      (userId: string, xid: string): string => RoomEvent.changeTargetSize(userId, taskId, targetSize, xid),
+      ensureCurrent
+    );
+  }
+
+  /** Decodes current-room events and submits receipts from the expected result publisher. */
+  receive(
+    userId: string,
+    message: string
+  ): RoomMessageFields | undefined {
+    const commands: RoomCommandController | null = this.commands;
+    if (commands === null || userId.length === 0 || userId === this.localUserId) {
+      return undefined;
+    }
+    let decoded: RoomMessageFields | null;
+    try {
+      decoded = JSON.parse(message) as RoomMessageFields | null;
+    } catch (_error) {
+      return undefined;
+    }
+    if (decoded === null || typeof decoded.event !== 'string') {
+      return undefined;
+    }
+    const isFromGenerationService: boolean = this.botName === userId;
+    if ((this.botName.length === 0 || isFromGenerationService) && decoded.event === 'xid_ack' &&
+      typeof decoded.xid === 'string' && typeof decoded.count === 'number' &&
+      Number.isSafeInteger(decoded.count) && decoded.count > 0 &&
+      (decoded.user_id == null || decoded.user_id === this.localUserId)) {
+      commands.acknowledge(decoded.xid, decoded.count);
+    }
+    return decoded;
+  }
+
+  /** Queues one generation command in the current room. */
+  private async sendCommand(
+    kind: RoomCommandKind,
+    taskId: string,
+    encode: (userId: string, xid: string) => string,
+    ensureCurrent?: () => void,
+    startup?: RealtimeStartup
+  ): Promise<void> {
+    const userId: string = this.requireUserId();
+    if (this.commands === null) {
+      throw new XmaxError(XmaxErrorCode.RTC_ERROR, 'RTC room is not joined');
+    }
+    return this.commands.send(kind, taskId, (xid: string): string => encode(userId, xid), ensureCurrent, startup);
   }
 
   /**
    * Attempts to send the generation stop signal.
    *
    * @param taskId The generation task identifier.
+   * @param throwOnSendFailure Whether to propagate a failed stop submission.
    */
   stopGeneration(
-    taskId: string
+    taskId: string,
+    throwOnSendFailure: boolean = false
   ): void {
+    this.commands?.cancel(taskId.length === 0 ? undefined : taskId);
     if (taskId.length === 0 || this.localUserId.length === 0) {
       return;
     }
@@ -212,6 +306,9 @@ export class RoomController implements RoomControlling {
       ));
     } catch (error) {
       const xmaxError: XmaxError = XmaxError.from(error);
+      if (throwOnSendFailure) {
+        throw xmaxError;
+      }
       XmaxLogger.error(
         `${XmaxLogger.localized("发送生成停止消息失败 (Failed to Send Generation Stop Message)\n└─ 原因：", "发送生成停止消息失败 (Failed to Send Generation Stop Message)\n└─ Reason: ")}${xmaxError.message}`,
         'Room'
@@ -253,6 +350,13 @@ export class RoomController implements RoomControlling {
     } catch (error) {
       throw XmaxError.from(error);
     }
+    this.logSignal(message);
+  }
+
+  /** Logs a serialized room signal. */
+  private logSignal(
+    message: string
+  ): void {
     XmaxLogger.debug(
       (): string => this.formatSignalLog(message),
       'Room'

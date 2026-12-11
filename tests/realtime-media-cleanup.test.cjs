@@ -38,6 +38,7 @@ for (const source of ['Camera', 'Image', 'Video']) {
       prepareForStop() { events.push('prepare'); }
     }
     const load = loadEts({
+      '@ohos.systemDateTime': { default: { TimeType: { ACTIVE: 0 }, getUptime: () => 0 } },
       '@kit.ArkUI': { UIUtils: { getTarget: value => value } },
       CameraController: { CameraController: Controller },
       ImageController: { ImageController: Controller },
@@ -105,6 +106,7 @@ for (const source of ['Camera', 'Image', 'Video']) {
       stopLocalVideoStream() { return this.stop(); }
     }
     const load = loadEts({
+      '@ohos.systemDateTime': { default: { TimeType: { ACTIVE: 0 }, getUptime: () => 0 } },
       '@kit.ArkUI': { UIUtils: { getTarget: value => value } },
       CameraController: { CameraController: Controller },
       ImageController: { ImageController: Controller },

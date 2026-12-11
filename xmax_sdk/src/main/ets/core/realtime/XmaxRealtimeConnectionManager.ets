@@ -11,7 +11,6 @@
 import systemDateTime from '@ohos.systemDateTime';
 import { ImageSize } from '../../service/media/ImageSize';
 import { TrajectoryRegistry } from '../../rendering/trajectory/TrajectoryRegistry';
-import { RealtimeTiming } from '../../service/realtime/RealtimeTiming';
 import {
   XmaxError,
   XmaxErrorCode
@@ -25,6 +24,8 @@ import { RealtimeSession } from '../../service/realtime/RealtimeSession';
 import { RealtimeSessionConnection } from '../../service/realtime/RealtimeSessionConnection';
 import { RealtimeSessionService } from '../../service/realtime/RealtimeSessionService';
 import { RealtimeSessionServicing } from '../../service/realtime/RealtimeSessionServicing';
+import { RealtimeStartup } from '../../service/realtime/RealtimeStartup';
+import { RealtimeTimingStage } from '../../service/realtime/RealtimeTiming';
 import { RealtimeVideoFormat } from '../../service/realtime/RealtimeVideoFormat';
 import { RealtimeVideoTrack, updateRealtimeVideoTrackFormat } from '../../service/realtime/RealtimeVideoTrack';
 import { VideoRenderRegistry } from '../../rendering/video/VideoRenderRegistry';
@@ -51,11 +52,6 @@ type ConnectionHeartbeatFailureHandler = (
 
 /** Coordinates server sessions, RTC rooms, local publishing, and remote media resources. */
 export class XmaxRealtimeConnectionManager {
-
-  // Connection service and media dependencies
-
-  /** The shared connection and generation startup timing recorder. */
-  private readonly timing: RealtimeTiming;
 
   // Service components
 
@@ -132,16 +128,13 @@ export class XmaxRealtimeConnectionManager {
    * @param mediaController The media controller providing remote trajectory interactions.
    * @param renderController The controller for tracks, remote video, and trajectory bindings.
    * @param streamController The controller for RTC rooms, media streams, and signaling.
-   * @param timing The startup timing recorder shared with the realtime manager.
    */
   constructor(
     apiService: ApiServicing,
     mediaController: MediaControlling,
     renderController: RenderControlling,
-    streamController: StreamControlling,
-    timing: RealtimeTiming = new RealtimeTiming()
+    streamController: StreamControlling
   ) {
-    this.timing = timing;
     // Service components
     this.sessionService = new RealtimeSessionService(apiService);
 
@@ -223,6 +216,7 @@ export class XmaxRealtimeConnectionManager {
    * @param onHeartbeatFailure The session heartbeat failure handler.
    * @param targetSize The optional result stream target dimensions.
    * @param beforePublish The optional preparation to complete before local publication.
+   * @param startup The generation request owning this connection, if any.
    *
    * @returns The remote stream after connection and rendering registration.
    */
@@ -233,9 +227,9 @@ export class XmaxRealtimeConnectionManager {
     isCurrent: ConnectionValidity,
     onHeartbeatFailure: ConnectionHeartbeatFailureHandler,
     targetSize?: ImageSize,
-    beforePublish?: () => Promise<void>
+    beforePublish?: () => Promise<void>,
+    startup?: RealtimeStartup
   ): Promise<RealtimeMediaStream> {
-    this.timing.beginConnection();
     let session: RealtimeSession | null = null;
     let sessionActivated: boolean = false;
 
@@ -244,9 +238,8 @@ export class XmaxRealtimeConnectionManager {
       this.connectionStartedAt = systemDateTime.getUptime(systemDateTime.TimeType.ACTIVE, true);
       this.heartbeatFailureHandler = onHeartbeatFailure;
 
-      this.timing.beginSessionCreation();
-      session = await this.sessionService.createSession(model);
-      this.timing.finishSessionCreation();
+      startup?.recordStage(RealtimeTimingStage.SESSION_CREATION);
+      session = await this.sessionService.createSession(model, startup?.requestTimeoutMs);
       this.ensureCurrent(isCurrent);
 
       const connection: RealtimeSessionConnection | undefined = session.connection;
@@ -263,7 +256,9 @@ export class XmaxRealtimeConnectionManager {
         (): void => {
           this.ensureCurrent(isCurrent);
         },
-        beforePublish
+        beforePublish,
+        session,
+        startup
       );
       this.ensureCurrent(isCurrent);
 
@@ -290,7 +285,6 @@ export class XmaxRealtimeConnectionManager {
       sessionActivated = true;
       this.ensureCurrent(isCurrent);
 
-      this.timing.finishConnection();
       return new RealtimeMediaStream(
         StreamId.REMOTE,
         remoteTrack

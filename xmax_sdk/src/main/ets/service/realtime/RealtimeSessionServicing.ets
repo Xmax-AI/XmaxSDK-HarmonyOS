@@ -34,7 +34,8 @@ export interface RealtimeSessionServicing {
    * @returns The created realtime session.
    */
   createSession(
-    model: string
+    model: string,
+    timeoutMs?: number
   ): Promise<RealtimeSession>;
 
   /**

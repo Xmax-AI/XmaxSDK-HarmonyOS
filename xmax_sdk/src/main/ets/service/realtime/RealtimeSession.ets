@@ -28,18 +28,23 @@ export class RealtimeSession {
   /** The server session closure reason, if closed. */
   readonly closeReason?: string;
 
+  /** The assigned model instance identifier used by the command relay. */
+  readonly modelId?: string;
+
   /** Creates a server session record. */
   constructor(
     id: string,
     userId?: string,
     status?: string,
     connection?: RealtimeSessionConnection,
-    closeReason?: string
+    closeReason?: string,
+    modelId?: string
   ) {
     this.id = id;
     this.userId = userId;
     this.status = status;
     this.connection = connection;
     this.closeReason = closeReason;
+    this.modelId = modelId;
   }
 }

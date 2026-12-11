@@ -21,20 +21,20 @@ import {
 import { MediaControlling } from '../../media/MediaControlling';
 import { RealtimeContext } from '../../service/realtime/RealtimeContext';
 import { RealtimeGenerationParameters } from '../../service/realtime/RealtimeGenerationOptions';
+import { RealtimeStartup } from '../../service/realtime/RealtimeStartup';
+import { RealtimeTimingStage } from '../../service/realtime/RealtimeTiming';
 import { RealtimeVideoFormat } from '../../service/realtime/RealtimeVideoFormat';
 import { StreamControlling } from '../../stream/StreamControlling';
 
 /** Verifies generation operation validity, throwing cancellation if invalidated. */
 type GenerationValidity = () => void;
 
-/**
- * Waits for a task's result confirmation with cancellation support.
- *
- * @param confirmation The Promise confirming the specified generation task's result stream.
- */
-type GenerationConfirmationWait = (
-  confirmation: Promise<void>
-) => Promise<void>;
+/** The result waits owned by a realtime lifecycle operation. */
+interface GenerationReadiness {
+  readonly waitForConfirmation: (confirmation: Promise<void>) => Promise<void>;
+  readonly waitForFirstFrame: () => Promise<void>;
+  readonly startup?: RealtimeStartup;
+}
 
 const TASK_ID_PREFIX: string = 'task-';
 
@@ -59,6 +59,9 @@ export class XmaxRealtimeGenerationManager {
 
   /** The latest conditions pending generation confirmation. */
   private startingContext: RealtimeContext | null = null;
+
+  /** The in-flight condition update that format changes must follow. */
+  private conditionSubmission: Promise<void> | undefined = undefined;
 
   /** Static generation configuration is cached internally, outside the public RealtimeContext. */
   private currentExtraParams?: RealtimeGenerationParameters;
@@ -89,11 +92,6 @@ export class XmaxRealtimeGenerationManager {
     this.mediaController = mediaController;
     this.streamController = streamController;
     this.mediaService = mediaService;
-  }
-
-  /** Whether the confirmed task uses a static image and may await interaction before output. */
-  get usesStaticInput(): boolean {
-    return this.currentExtraParams?.static_generate ?? false;
   }
 
   /**
@@ -128,7 +126,7 @@ export class XmaxRealtimeGenerationManager {
    * @param videoFormat The current local media format.
    * @param context The generation conditions, required for the first request.
    * @param ensureCurrent The callback verifying generation operation validity.
-   * @param waitForConfirmation The cancellable result confirmation waiter.
+   * @param readiness The lifecycle operation's cancellable result waits.
    * @param faceRestoration Whether to restore the original face; internal restarts may retain it,
    * while public calls default to false.
    * @param targetSize The optional result stream target dimensions.
@@ -139,7 +137,7 @@ export class XmaxRealtimeGenerationManager {
     videoFormat: RealtimeVideoFormat,
     context: RealtimeContext | undefined,
     ensureCurrent: GenerationValidity,
-    waitForConfirmation?: GenerationConfirmationWait,
+    readiness?: GenerationReadiness,
     faceRestoration?: boolean,
     targetSize?: ImageSize,
     extraParams?: RealtimeGenerationParameters
@@ -171,29 +169,47 @@ export class XmaxRealtimeGenerationManager {
         this.startingFaceRestoration,
         targetSize ?? this.targetSize(videoFormat),
         this.mediaController.usesContainPadding,
-        this.startingExtraParams
+        this.startingExtraParams,
+        readiness?.startup,
+        ensureCurrent
       );
-      await (waitForConfirmation === undefined ? confirmation : waitForConfirmation(confirmation));
+      await (readiness === undefined ? confirmation : readiness.waitForConfirmation(confirmation));
       ensureCurrent();
+
+      const confirmationOnly: boolean = this.startingExtraParams?.static_generate === true;
+      if (confirmationOnly) {
+        readiness?.startup?.confirmReady(true);
+      } else {
+        readiness?.startup?.recordStage(RealtimeTimingStage.FIRST_FRAME);
+      }
 
       this.mediaController.start(
         taskId,
         this.startingVideoFormat ?? videoFormat
       );
 
-      // Use the latest conditions and video format merged during confirmation.
+      if (!confirmationOnly && readiness !== undefined) {
+        await readiness.waitForFirstFrame();
+        ensureCurrent();
+        readiness.startup?.confirmReady();
+      }
+
+      // Cache conditions only after the result is ready.
       this.currentContext = this.startingContext ?? resolvedContext;
       this.currentExtraParams = this.startingExtraParams;
       this.currentFaceRestoration = this.startingFaceRestoration ?? this.currentFaceRestoration;
       return taskId;
     } catch (error) {
-      try {
-        this.stop(taskId);
-      } catch (cleanupError) {
-        XmaxLogger.error(
-          `${XmaxLogger.localized("取消生成等待失败 (Failed to Cancel Generation Wait)\n└─ 原因：", "取消生成等待失败 (Failed to Cancel Generation Wait)\n└─ Reason: ")}${XmaxError.from(cleanupError).message}`,
-          'Realtime'
-        );
+      // An owning lifecycle operation handles task cleanup and any stop signal failure.
+      if (readiness === undefined) {
+        try {
+          this.stop(taskId);
+        } catch (cleanupError) {
+          XmaxLogger.error(
+            `${XmaxLogger.localized("取消生成等待失败 (Failed to Cancel Generation Wait)\n└─ 原因：", "取消生成等待失败 (Failed to Cancel Generation Wait)\n└─ Reason: ")}${XmaxError.from(cleanupError).message}`,
+            'Realtime'
+          );
+        }
       }
 
       throw XmaxError.from(error);
@@ -210,16 +226,21 @@ export class XmaxRealtimeGenerationManager {
    *
    * @param format The current processed local media format.
    */
-  updateVideoFormat(
+  async updateVideoFormat(
     format: RealtimeVideoFormat
-  ): void {
+  ): Promise<void> {
     const taskId: string = this.streamController.currentGenerationTaskId;
+    while (taskId.length > 0 && this.streamController.currentGenerationTaskId === taskId &&
+      this.conditionSubmission !== undefined) {
+      // Reuse the latest committed conditions after an overlapping user request settles.
+      await this.conditionSubmission.catch((): void => {});
+    }
     const context: RealtimeContext | null = this.startingContext ?? this.currentContext;
-    if (taskId.length === 0 || context === null) {
+    if (taskId.length === 0 || this.streamController.currentGenerationTaskId !== taskId || context === null) {
       return;
     }
 
-    this.streamController.updateGeneration(
+    await this.streamController.updateGeneration(
       taskId,
       this.generationFormat(format),
       context,
@@ -229,6 +250,9 @@ export class XmaxRealtimeGenerationManager {
       this.startingContext !== null ? this.startingExtraParams : this.currentExtraParams
     );
 
+    if (this.streamController.currentGenerationTaskId !== taskId) {
+      return;
+    }
     if (this.startingContext !== null) {
       this.startingVideoFormat = format;
     } else {
@@ -247,20 +271,22 @@ export class XmaxRealtimeGenerationManager {
    * @param context The new conditions, or undefined to reuse cached conditions.
    * @param faceRestoration The optional face restoration setting; omitting it and context only
    * restores interaction bindings.
+   * @param extraParams The optional static generation parameters.
+   * @param ensureCurrent Checks operation ownership before submitting or caching conditions.
+   * @param startup The public request supplying the condition update deadline.
    */
-  update(
+  async update(
     taskId: string,
     videoFormat: RealtimeVideoFormat,
     context?: RealtimeContext,
     faceRestoration?: boolean,
-    extraParams?: RealtimeGenerationParameters
-  ): void {
-    this.mediaController.start(
-      taskId,
-      videoFormat
-    );
-
+    extraParams?: RealtimeGenerationParameters,
+    ensureCurrent?: GenerationValidity,
+    startup?: RealtimeStartup
+  ): Promise<void> {
+    ensureCurrent?.();
     if (context === undefined && faceRestoration === undefined) {
+      this.mediaController.start(taskId, videoFormat);
       return;
     }
 
@@ -277,25 +303,40 @@ export class XmaxRealtimeGenerationManager {
     const resolvedExtraParams: RealtimeGenerationParameters | undefined = context !== undefined ? extraParams :
       this.startingContext !== null ? this.startingExtraParams : this.currentExtraParams;
 
-    this.streamController.updateGeneration(
+    const submission: Promise<void> = this.streamController.updateGeneration(
       taskId,
       this.generationFormat(videoFormat),
       resolvedContext,
       resolvedFaceRestoration,
       undefined,
       this.mediaController.usesContainPadding,
-      resolvedExtraParams
+      resolvedExtraParams,
+      ensureCurrent,
+      startup
     );
+    this.conditionSubmission = submission;
 
-    // Commit startingContext after confirmation so newer conditions are not overwritten.
-    if (this.startingContext !== null) {
-      this.startingContext = resolvedContext;
-      this.startingExtraParams = resolvedExtraParams;
-      this.startingFaceRestoration = resolvedFaceRestoration;
-    } else {
-      this.currentContext = resolvedContext;
-      this.currentExtraParams = resolvedExtraParams;
-      this.currentFaceRestoration = resolvedFaceRestoration;
+    try {
+      await submission;
+      ensureCurrent?.();
+      if (this.streamController.currentGenerationTaskId !== taskId) {
+        throw new XmaxError(XmaxErrorCode.CANCELLED, 'Generation task is no longer active');
+      }
+      this.mediaController.start(taskId, videoFormat);
+      // Cache conditions after successful submission so a later update can reuse them.
+      if (this.startingContext !== null) {
+        this.startingContext = resolvedContext;
+        this.startingExtraParams = resolvedExtraParams;
+        this.startingFaceRestoration = resolvedFaceRestoration;
+      } else {
+        this.currentContext = resolvedContext;
+        this.currentExtraParams = resolvedExtraParams;
+        this.currentFaceRestoration = resolvedFaceRestoration;
+      }
+    } finally {
+      if (this.conditionSubmission === submission) {
+        this.conditionSubmission = undefined;
+      }
     }
   }
 
@@ -345,9 +386,11 @@ export class XmaxRealtimeGenerationManager {
    * Stops a task, its interactions, and result-stream wait.
    *
    * @param taskId The generation task to stop.
+   * @param throwOnSendFailure Whether to propagate a stop signal failure.
    */
   stop(
-    taskId: string
+    taskId: string,
+    throwOnSendFailure: boolean = false
   ): void {
     if (taskId.length > 0 && this.streamController.currentGenerationTaskId !== taskId) {
       return;
@@ -355,7 +398,7 @@ export class XmaxRealtimeGenerationManager {
 
     this.mediaController.stop();
 
-    this.streamController.stopGeneration(taskId);
+    this.streamController.stopGeneration(taskId, throwOnSendFailure);
   }
 
   /**

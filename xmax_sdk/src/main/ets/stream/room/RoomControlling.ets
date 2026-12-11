@@ -12,8 +12,19 @@ import { RealtimeGenerationParameters } from '../../service/realtime/RealtimeGen
 import { ImageSize } from '../../service/media/ImageSize';
 import { RealtimeContext } from '../../service/realtime/RealtimeContext';
 import { RealtimePoint } from '../../service/realtime/RealtimePoint';
+import { RealtimeSession } from '../../service/realtime/RealtimeSession';
 import { RealtimeSessionConnection } from '../../service/realtime/RealtimeSessionConnection';
+import { RealtimeStartup } from '../../service/realtime/RealtimeStartup';
 import { RealtimeVideoFormat } from '../../service/realtime/RealtimeVideoFormat';
+
+/** The decoded fields used to route an incoming room event. */
+export interface RoomMessageFields {
+  event: string;
+  uid?: string;
+  xid?: string;
+  count?: number;
+  user_id?: string | null;
+}
 
 /** An interface for RTC room lifecycle and signaling. */
 export interface RoomControlling {
@@ -26,8 +37,9 @@ export interface RoomControlling {
    */
   changeTargetSize(
     taskId: string,
-    targetSize: ImageSize
-  ): void;
+    targetSize: ImageSize,
+    ensureCurrent?: () => void
+  ): Promise<void>;
 
   /**
    * Joins the realtime room.
@@ -39,7 +51,9 @@ export interface RoomControlling {
    */
   join(
     connection: RealtimeSessionConnection,
-    ensureActive: () => void
+    ensureActive: () => void,
+    session?: RealtimeSession,
+    startup?: RealtimeStartup
   ): Promise<void>;
 
   /**
@@ -67,8 +81,10 @@ export interface RoomControlling {
     faceRestoration?: boolean,
     targetSize?: ImageSize,
     paddingContain?: boolean,
-    extraParams?: RealtimeGenerationParameters
-  ): void;
+    extraParams?: RealtimeGenerationParameters,
+    ensureCurrent?: () => void,
+    startup?: RealtimeStartup
+  ): Promise<void>;
 
   /**
    * Sends a generation condition update.
@@ -88,8 +104,16 @@ export interface RoomControlling {
     faceRestoration?: boolean,
     targetSize?: ImageSize,
     paddingContain?: boolean,
-    extraParams?: RealtimeGenerationParameters
-  ): void;
+    extraParams?: RealtimeGenerationParameters,
+    ensureCurrent?: () => void,
+    startup?: RealtimeStartup
+  ): Promise<void>;
+
+  /** Decodes a current-room event and processes command receipts. */
+  receive(
+    userId: string,
+    message: string
+  ): RoomMessageFields | undefined;
 
   /**
    * Sends a generation stop message.
@@ -97,7 +121,8 @@ export interface RoomControlling {
    * @param taskId The generation task identifier.
    */
   stopGeneration(
-    taskId: string
+    taskId: string,
+    throwOnSendFailure?: boolean
   ): void;
 
   /**

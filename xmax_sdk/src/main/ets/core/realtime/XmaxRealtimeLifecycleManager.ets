@@ -11,6 +11,8 @@
 import { XmaxError, XmaxErrorCode } from '../../foundation/errors/XmaxError';
 import { XmaxLogger } from '../../foundation/logging/XmaxLogger';
 import { RealtimeConnectionState, RealtimeReason, RealtimeState, RealtimeStateListener } from '../../service/realtime/RealtimeState';
+import { RealtimeStartup } from '../../service/realtime/RealtimeStartup';
+import { RealtimeTimingStage } from '../../service/realtime/RealtimeTiming';
 import { XmaxRealtimeErrorManager } from './XmaxRealtimeErrorManager';
 
 /** An operation kind used for mutual exclusion and cancellation scope. */
@@ -37,6 +39,12 @@ export enum RealtimeOperationKind {
 
 /** Resource cleanup scopes ordered from smallest to largest; larger scopes include smaller ones. */
 export enum RealtimeTerminationScope {
+
+  /** The generation task, preserving publication and connection. */
+  GENERATION,
+
+  /** The generation task and local publication, preserving the connection. */
+  PUBLICATION,
 
   /** Connection resources, preserving local media and the RTC engine. */
   CONNECTION,
@@ -87,11 +95,16 @@ export class RealtimeOperationToken {
   /** The resource scope released after operation failure. */
   private storedFailureScope: RealtimeTerminationScope | null;
 
+  /** The optional end-to-end generation startup deadline. */
+  readonly startup: RealtimeStartup | undefined;
+
   /** Creates a realtime operation token. */
   constructor(
-    failureScope: RealtimeTerminationScope | null
+    failureScope: RealtimeTerminationScope | null,
+    startup?: RealtimeStartup
   ) {
     this.storedFailureScope = failureScope;
+    this.startup = startup;
   }
 
   /** Whether the operation still owns execution; false after cancellation or completion. */
@@ -140,6 +153,7 @@ export class RealtimeOperationToken {
     }
 
     this.valid = false;
+    this.startup?.disarm();
     const reason: XmaxError = this.failure ?? RealtimeOperationToken.cancelledError();
     this.cancellationListeners.forEach((listener: CancellationListener): void => listener(reason));
     this.cancellationListeners.clear();
@@ -223,6 +237,34 @@ export class RealtimeOperationToken {
   }
 }
 
+/** A generation request and its cleanup barrier for the next request. */
+class RealtimeGenerationRequest {
+  readonly startup: RealtimeStartup;
+  readonly completion: Promise<void>;
+  private cancelled: boolean = false;
+  private resolveCompletion: () => void = (): void => {};
+
+  constructor(startup: RealtimeStartup) {
+    this.startup = startup;
+    this.completion = new Promise<void>((resolve: () => void): void => {
+      this.resolveCompletion = resolve;
+    });
+  }
+
+  finish(): void {
+    this.resolveCompletion();
+  }
+
+  get isCancelled(): boolean {
+    return this.cancelled;
+  }
+
+  cancel(): void {
+    this.cancelled = true;
+    this.startup.disarm();
+  }
+}
+
 /** An operation's ownership, completion notification, and associated cleanup. */
 class RealtimeOperation {
 
@@ -250,10 +292,11 @@ class RealtimeOperation {
    */
   constructor(
     kind: RealtimeOperationKind,
-    failureScope: RealtimeTerminationScope | null
+    failureScope: RealtimeTerminationScope | null,
+    startup?: RealtimeStartup
   ) {
     this.kind = kind;
-    this.token = new RealtimeOperationToken(failureScope);
+    this.token = new RealtimeOperationToken(failureScope, startup);
   }
 }
 
@@ -273,6 +316,9 @@ class RealtimeTermination {
 
   /** The server session identifier. */
   sessionId: string | undefined;
+
+  /** A local error reported to the explicit generation stop caller. */
+  generationCleanupError: XmaxError | undefined;
 
   // Cleanup revision and pending operation
 
@@ -329,6 +375,9 @@ export class XmaxRealtimeLifecycleManager {
   /** The operation currently holding exclusive execution ownership. */
   private activeOperation: RealtimeOperation | null = null;
 
+  /** The most recent generation request, including time spent waiting for a predecessor. */
+  private generationRequest: RealtimeGenerationRequest | null = null;
+
   /** The shared resource termination task, if active. */
   private termination: RealtimeTermination | null = null;
 
@@ -381,7 +430,7 @@ export class XmaxRealtimeLifecycleManager {
    * @returns True if an operation is active.
    */
   hasActiveOperation(): boolean {
-    return this.activeOperation !== null;
+    return this.activeOperation !== null || this.generationRequest !== null;
   }
 
   /**
@@ -412,16 +461,107 @@ export class XmaxRealtimeLifecycleManager {
       token: RealtimeOperationToken
     ) => Promise<T>
   ): Promise<T> {
+    if (this.generationRequest !== null) {
+      return Promise.reject(this.reportBusy());
+    }
+    return this.runOperation(kind, failureScope, body);
+  }
+
+  /** Replaces unfinished generation, while preserving ownership until its cleanup completes. */
+  runGeneration<T>(
+    startup: RealtimeStartup,
+    body: (token: RealtimeOperationToken) => Promise<T>
+  ): Promise<T> {
+    const previous: RealtimeGenerationRequest | null = this.generationRequest;
+    const active: RealtimeOperation | null = this.activeOperation;
+    if ((this.termination !== null && previous === null) ||
+      (active !== null && (previous === null || active.token.startup === undefined))) {
+      const error: XmaxError = this.reportBusy();
+      startup.report(error);
+      return Promise.reject(error);
+    }
+
+    const request = new RealtimeGenerationRequest(startup);
+    this.generationRequest = request;
+    if (previous !== null) {
+      startup.recordStage(RealtimeTimingStage.PREVIOUS_CLEANUP);
+    }
+
+    const begin = (): Promise<T> => {
+      if (this.generationRequest !== request || request.isCancelled) {
+        return Promise.reject(RealtimeOperationToken.cancelledError());
+      }
+      startup.recordStage();
+      return this.runOperation(RealtimeOperationKind.GENERATION, null, body, startup);
+    };
+    const result: Promise<T> = startup.wait((): Promise<T> => {
+      const execution: Promise<T> = previous === null ? begin() : previous.completion.then(begin);
+      return execution.finally((): void => {
+        if (this.generationRequest === request) {
+          this.generationRequest = null;
+        }
+        request.finish();
+      });
+    }, (error: XmaxError): void => {
+      if (this.generationRequest === request) {
+        request.cancel();
+        const token: RealtimeOperationToken | undefined = this.activeOperation?.token;
+        if (token !== undefined && token.startup === startup) {
+          this.requestTermination(token.failureScope ?? RealtimeTerminationScope.GENERATION, error);
+        } else {
+          this.errorManager.handle(error);
+        }
+      }
+    });
+
+    if (previous !== null) {
+      previous.cancel();
+      if (active?.token.startup === previous.startup && this.termination === null) {
+        this.requestTermination(this.state.connectionState === RealtimeConnectionState.CONNECTING ?
+          RealtimeTerminationScope.CONNECTION : RealtimeTerminationScope.GENERATION);
+      }
+    }
+    return result.then(
+      (value: T): T => {
+        startup.report();
+        return value;
+      },
+      (error: Object): T => {
+        const failure: XmaxError = XmaxError.from(error);
+        startup.report(failure);
+        throw failure;
+      }
+    );
+  }
+
+  /** Cancels a generation request, including one waiting to acquire operation ownership. */
+  private cancelGenerationRequest(): void {
+    this.generationRequest?.cancel();
+    this.generationRequest = null;
+  }
+
+  private reportBusy(): XmaxError {
+    return this.errorManager.handle(new XmaxError(
+      XmaxErrorCode.INVALID_CONFIGURATION,
+      'Another realtime operation is in progress; wait for it to finish'
+    ));
+  }
+
+  /** Runs an operation once it has exclusive access to realtime resources. */
+  private runOperation<T>(
+    kind: RealtimeOperationKind,
+    failureScope: RealtimeTerminationScope | null,
+    body: (token: RealtimeOperationToken) => Promise<T>,
+    startup?: RealtimeStartup
+  ): Promise<T> {
     if (this.termination !== null || this.activeOperation !== null) {
-      return Promise.reject(this.errorManager.handle(new XmaxError(
-        XmaxErrorCode.INVALID_CONFIGURATION,
-        'Another realtime operation is in progress; wait for it to finish'
-      )));
+      return Promise.reject(this.reportBusy());
     }
 
     const operation = new RealtimeOperation(
       kind,
-      failureScope
+      failureScope,
+      startup
     );
     this.activeOperation = operation;
     if (this.state.reason !== undefined) {
@@ -432,20 +572,10 @@ export class XmaxRealtimeLifecycleManager {
       ));
     }
 
-    const execution: Promise<T> = this.execute(
-      body,
-      operation.token
-    );
-    // Wait for the operation body, not run's cleanup-inclusive result, to avoid a cancellation/cleanup dependency cycle.
-    operation.completion = execution.then(
-      (): void => { },
-      (_error: Object): void => { }
-    );
-
-    return this.finishRun(
-      execution,
-      operation
-    );
+    const execution: Promise<T> = this.execute(body, operation.token);
+    // Cleanup waits for the body independently of the public result.
+    operation.completion = execution.then((): void => {}, (_error: Object): void => {});
+    return this.finishRun(execution, operation);
   }
 
   /**
@@ -456,12 +586,12 @@ export class XmaxRealtimeLifecycleManager {
    *
    * @returns True if configuration ran; false outside generation, while busy, or during cleanup.
    */
-  runAdaptiveConfiguration(
+  async runAdaptiveConfiguration(
     body: (
       token: RealtimeOperationToken
-    ) => void
-  ): boolean {
-    if (this.termination !== null || this.activeOperation !== null ||
+    ) => Promise<void>
+  ): Promise<boolean> {
+    if (this.termination !== null || this.hasActiveOperation() ||
       this.state.connectionState !== RealtimeConnectionState.GENERATING) { return false; }
 
     const operation: RealtimeOperation = new RealtimeOperation(
@@ -470,9 +600,10 @@ export class XmaxRealtimeLifecycleManager {
     );
     this.activeOperation = operation;
 
+    const execution: Promise<void> = this.execute(body, operation.token);
+    operation.completion = execution.then((): void => {}, (_error: Object): void => {});
     try {
-      operation.token.ensureCurrent();
-      body(operation.token);
+      await execution;
       operation.token.ensureCurrent();
       return true;
     } finally {
@@ -541,11 +672,39 @@ export class XmaxRealtimeLifecycleManager {
     target: RealtimeTerminationScope,
     reason: RealtimeReason = RealtimeReason.NORMAL
   ): Promise<void> {
+    this.cancelGenerationRequest();
     return this.requestTermination(
       target,
       undefined,
       reason
     ).promise;
+  }
+
+  /** Cancels generation while retaining an established connection and preview. */
+  stopGeneration(
+    unpublishStream: boolean
+  ): Promise<void> {
+    this.cancelGenerationRequest();
+    if (this.termination !== null && this.termination.target >= RealtimeTerminationScope.CONNECTION) {
+      return this.termination.promise;
+    }
+    const current: RealtimeConnectionState = this.state.connectionState;
+    if (current === RealtimeConnectionState.CONNECTING &&
+      this.activeOperation?.kind === RealtimeOperationKind.GENERATION) {
+      return this.terminate(RealtimeTerminationScope.CONNECTION);
+    }
+    if (current !== RealtimeConnectionState.CONNECTED && current !== RealtimeConnectionState.GENERATING) {
+      return Promise.resolve();
+    }
+
+    const pending: RealtimeTermination = this.requestTermination(
+      unpublishStream ? RealtimeTerminationScope.PUBLICATION : RealtimeTerminationScope.GENERATION
+    );
+    return pending.promise.then((): void => {
+      if (pending.generationCleanupError !== undefined) {
+        throw pending.generationCleanupError;
+      }
+    });
   }
 
   /**
@@ -559,9 +718,10 @@ export class XmaxRealtimeLifecycleManager {
     target: RealtimeTerminationScope
   ): Promise<void> {
     // Late connection errors preserve explicit disconnect reasons; local media failures can expand cleanup scope.
-    if (this.termination !== null && target !== RealtimeTerminationScope.ALL) {
+    if (this.termination !== null && target !== RealtimeTerminationScope.ALL && target <= this.termination.target) {
       return Promise.resolve();
     }
+    this.cancelGenerationRequest();
     return this.requestTermination(
       target,
       error
@@ -642,7 +802,6 @@ export class XmaxRealtimeLifecycleManager {
     error?: XmaxError,
     reason?: RealtimeReason
   ): RealtimeTermination {
-    const beginsDisconnection: boolean = this.termination === null;
     let pending: RealtimeTermination;
     if (this.termination !== null) {
       pending = this.termination;
@@ -679,7 +838,8 @@ export class XmaxRealtimeLifecycleManager {
       active.token.invalidate(pending.error);
     }
 
-    if (beginsDisconnection) {
+    if (pending.target >= RealtimeTerminationScope.CONNECTION &&
+      this.state.connectionState !== RealtimeConnectionState.DISCONNECTING) {
       this.setState(new RealtimeState(
         RealtimeConnectionState.DISCONNECTING,
         this.state.sessionId
@@ -713,6 +873,12 @@ export class XmaxRealtimeLifecycleManager {
         );
         pending.sessionId = sessionId ?? pending.sessionId;
       } catch (error) {
+        if (scope <= RealtimeTerminationScope.PUBLICATION) {
+          const failure: XmaxError = XmaxError.from(error);
+          pending.generationCleanupError = pending.generationCleanupError ?? failure;
+          // Closing the session releases server generation if its stop or local unpublication failed.
+          this.requestTermination(RealtimeTerminationScope.CONNECTION, pending.error ?? failure);
+        }
         XmaxLogger.error(
           `${XmaxLogger.localized("实时资源清理失败 (Realtime Cleanup Failed)\n└─ 原因：", "实时资源清理失败 (Realtime Cleanup Failed)\n└─ Reason: ")}${XmaxError.from(error).message}`,
           'Realtime'
@@ -748,6 +914,11 @@ export class XmaxRealtimeLifecycleManager {
   private resolveFinalState(
     pending: RealtimeTermination
   ): RealtimeState {
+    if (pending.target <= RealtimeTerminationScope.PUBLICATION &&
+      (this.state.connectionState === RealtimeConnectionState.CONNECTED ||
+        this.state.connectionState === RealtimeConnectionState.GENERATING)) {
+      return new RealtimeState(RealtimeConnectionState.CONNECTED, this.state.sessionId, undefined, pending.reason);
+    }
     const connectionState: RealtimeConnectionState = pending.target === RealtimeTerminationScope.ALL ?
       RealtimeConnectionState.IDLE : this.hasLocalMedia() ?
         RealtimeConnectionState.READY : RealtimeConnectionState.IDLE;
@@ -773,6 +944,10 @@ export class XmaxRealtimeLifecycleManager {
   ): boolean {
     if (scope === RealtimeTerminationScope.ALL) {
       return true;
+    }
+    if (scope <= RealtimeTerminationScope.PUBLICATION) {
+      return kind === RealtimeOperationKind.GENERATION || kind === RealtimeOperationKind.CAMERA_SWITCH ||
+        kind === RealtimeOperationKind.CONFIGURATION;
     }
     return kind !== RealtimeOperationKind.MEDIA &&
       kind !== RealtimeOperationKind.PLAYBACK;

@@ -236,19 +236,25 @@ test('API response logging uses business option only', () => {
   assert.doesNotMatch(f.logs[0].message, /test-secret/);
 });
 
-function roomFixture() {
-  const f = fixture({ RoomHeartbeat: { RoomHeartbeat: class {} } });
+async function roomFixture(t) {
+  const f = fixture({
+    RoomHeartbeat: { RoomHeartbeat: class { start() {} stop() {} } }
+  });
   const { RoomController } = f.load('stream/room/RoomController.ets');
   const failure = new f.XmaxError(f.Code.RTC_ERROR, 'send failed', 1003, 500);
-  const room = new RoomController({ sendRoomMessage() { throw failure; } });
-  room.localUserId = 'user';
+  const room = new RoomController({
+    async joinRoom() {}, async leaveRoom() {},
+    sendRoomMessage() { throw failure; }, async sendRoomCommand() { throw failure; }
+  });
+  await room.join({ roomId: 'room', userId: 'user', token: 'test' }, () => {});
+  t.after(() => room.leave());
   return { ...f, room, failure };
 }
 
-test('start, condition and trajectory failures preserve identity; stop failures only log', () => {
-  const f = roomFixture(), format = { width: 1024, height: 1920, fps: 30 }, context = { prompt: 'test' };
-  assert.throws(() => f.room.startGeneration('task', format, context), error => error === f.failure);
-  assert.throws(() => f.room.changeGenerationCondition('task', format, context), error => error === f.failure);
+test('start, condition and trajectory failures preserve identity; stop failures only log', async t => {
+  const f = await roomFixture(t), format = { width: 1024, height: 1920, fps: 30 }, context = { prompt: 'test' };
+  await assert.rejects(f.room.startGeneration('task', format, context), error => error === f.failure);
+  await assert.rejects(f.room.changeGenerationCondition('task', format, context), error => error === f.failure);
   assert.throws(() => f.room.sendTracks('task', [{ x: 0, y: 0 }]), error => error === f.failure);
   f.Logger.configure(f.Option.BUSINESS);
   assert.doesNotThrow(() => f.room.stopGeneration('task'));
@@ -266,7 +272,7 @@ test('session close failures preserve the original error', async () => {
 
 function streamFixture() {
   const f = fixture({
-    RoomController: { RoomController: class { startGeneration() {} stopGeneration() {} } },
+    RoomController: { RoomController: class { async startGeneration() {} stopGeneration() {} } },
     QualityController: { QualityController: class { setUplinkVideoStatisticsEnabled() {} setDownlinkVideoStatisticsUser() {} setAdaptiveQualityListener() {} resetQualitySamples() {} resetQuality() {} } }, EncodingController: { EncodingController: class {} }
   });
   const { StreamController } = f.load('stream/StreamController.ets');

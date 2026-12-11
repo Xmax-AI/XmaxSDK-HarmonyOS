@@ -28,12 +28,10 @@ import {
   XmaxErrorCode
 } from '../../foundation/errors/XmaxError';
 import { XmaxLogger } from '../../foundation/logging/XmaxLogger';
-import { RealtimeCamera, RealtimeMicrophone } from '../../service/realtime/RealtimeCameraInputs';
-import { RealtimeCameraRotation } from '../../service/realtime/RealtimeCameraRotation';
-import { RtcManager } from '../../foundation/rtc/RtcManager';
-import { RtcManaging } from '../../foundation/rtc/RtcManaging';
 import { CameraInputConfiguration } from '../../media/camera/CameraInputConfiguration';
 import { MediaTimeline } from '../../media/MediaTimeline';
+import { RtcManager } from '../../foundation/rtc/RtcManager';
+import { RtcManaging } from '../../foundation/rtc/RtcManaging';
 import { MediaController } from '../../media/MediaController';
 import { RealtimeExternalVideoSource } from '../../media/external/RealtimeExternalVideoSource';
 import { MediaControlling } from '../../media/MediaControlling';
@@ -41,6 +39,7 @@ import { RenderController } from '../../rendering/RenderController';
 import { RenderControlling } from '../../rendering/RenderControlling';
 import { ApiServicing } from '../../service/network/ApiServicing';
 import { RealtimeContext } from '../../service/realtime/RealtimeContext';
+import { RealtimeEventRelayService } from '../../service/realtime/RealtimeEventRelayService';
 import { RealtimeMediaStream } from '../../service/realtime/RealtimeMediaStream';
 import { ModelDefinition, RealtimeModels } from '../../service/realtime/RealtimeModel';
 import { RealtimeNetworkQualityListener } from '../../service/realtime/RealtimeNetworkQuality';
@@ -52,13 +51,16 @@ import {
   RealtimeStateListener
 } from '../../service/realtime/RealtimeState';
 import { RealtimeVideoFormat } from '../../service/realtime/RealtimeVideoFormat';
-import { RealtimeCameraRatio } from '../../service/realtime/RealtimeCameraRatio';
 import { RealtimeCameraZoom } from '../../service/realtime/RealtimeCameraZoom';
+import { RealtimeCamera, RealtimeMicrophone } from '../../service/realtime/RealtimeCameraInputs';
+import { RealtimeCameraRatio } from '../../service/realtime/RealtimeCameraRatio';
+import { RealtimeCameraRotation } from '../../service/realtime/RealtimeCameraRotation';
 import { RealtimeQualityLevel } from '../../stream/quality/RealtimeQualityLevel';
 import { StreamController } from '../../stream/StreamController';
 import { StreamControlling } from '../../stream/StreamControlling';
 import { MediaService } from '../../service/media/MediaService';
-import { RealtimeTiming, RealtimeTimingRun } from '../../service/realtime/RealtimeTiming';
+import { RealtimeStartup } from '../../service/realtime/RealtimeStartup';
+import { RealtimeTiming, RealtimeTimingStage } from '../../service/realtime/RealtimeTiming';
 import { resolveStateTarget } from '../../foundation/state/StateTargetResolver';
 import { getRequestedRealtimeModelId, RealtimeConfiguration } from './RealtimeConfiguration';
 import {
@@ -119,11 +121,14 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
 
   // Startup timing and internal configuration operations
 
-  /** The shared connection and generation startup timing recorder. */
+  /** Creates the timeline for each generation request. */
   private readonly timing: RealtimeTiming = new RealtimeTiming();
 
-  /** Whether a camera stabilization timer is pending, preventing duplicate restart scheduling. */
-  private orientationRestartPending: boolean = false;
+  /** The pending camera stabilization timer, or -1 when none is scheduled. */
+  private orientationRestartTimer: number = -1;
+
+  /** Invalidates stabilization and restart callbacks after an explicit stop or close. */
+  private orientationRestartRevision: number = 0;
 
   /** Whether an adaptive quality update is already scheduled. */
   private qualityPending: boolean = false;
@@ -179,6 +184,9 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
     );
 
     // Business components
+    const requestedModel: string = getRequestedRealtimeModelId(resolveStateTarget(configuration));
+    const relayService: RealtimeEventRelayService | undefined =
+      requestedModel === configuration.model ? new RealtimeEventRelayService(apiService) : undefined;
     this.streamController = new StreamController(
       this.rtcManager,
       (stream): void => {
@@ -190,8 +198,8 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
           RealtimeTerminationScope.CONNECTION
         );
       },
-      this.timing,
-      new QualityPreferences(context)
+      new QualityPreferences(context),
+      relayService
     );
 
     this.mediaController = new MediaController(
@@ -222,8 +230,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
       apiService,
       this.mediaController,
       this.renderController,
-      this.streamController,
-      this.timing
+      this.streamController
     );
     this.generationManager = new XmaxRealtimeGenerationManager(
       this.mediaController,
@@ -316,7 +323,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
           );
         }
 
-        this.applyQualityLevel(
+        await this.applyQualityLevel(
           level,
           downlink,
           state.taskId,
@@ -667,7 +674,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
         if (wasGenerating) {
           token.setFailureScope(RealtimeTerminationScope.CONNECTION);
           this.renderController.stopRemoteFrameDelivery();
-          this.generationManager.stop(current.taskId ?? '');
+          this.generationManager.stop(current.taskId ?? '', true);
           this.restoreLocalAudioPreview();
           this.lifecycleManager.commit(
             new RealtimeState(
@@ -1089,7 +1096,8 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
         error
       ),
       this.resolveQualityTarget(quality),
-      beforePublish
+      beforePublish,
+      token.startup
     );
     token.ensureCurrent();
 
@@ -1158,12 +1166,13 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
     format?: RealtimeVideoFormat
   ): void {
     // If a user operation is active, its completion drift check will reschedule the restart.
-    if (this.orientationRestartPending || this.lifecycleManager.hasActiveOperation() ||
+    if (this.orientationRestartTimer >= 0 || this.lifecycleManager.hasActiveOperation() ||
       !this.hasOrientationDrift(format)) {
       return;
     }
 
     const sessionId: string = this.currentState.sessionId ?? '';
+    const revision: number = this.orientationRestartRevision;
     let stopped: boolean = false;
     const operation: Promise<void | RealtimeMediaStream> = this.lifecycleManager.run(
       RealtimeOperationKind.GENERATION,
@@ -1196,7 +1205,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
       }
     }).finally((): void => {
       // Wait for restart only after stopping succeeds; termination or later drift checks own cancellation recovery.
-      if (stopped) {
+      if (stopped && revision === this.orientationRestartRevision) {
         this.scheduleOrientationRestart();
       }
     });
@@ -1207,18 +1216,29 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
    * user request updates the submitted format, invalidating a pending restart if drift disappears.
    */
   private scheduleOrientationRestart(): void {
-    if (this.orientationRestartPending || this.lifecycleManager.isClosing) {
+    if (this.orientationRestartTimer >= 0 || this.lifecycleManager.isClosing) {
       return;
     }
 
-    this.orientationRestartPending = true;
-    setTimeout(
+    const revision: number = this.orientationRestartRevision;
+    this.orientationRestartTimer = setTimeout(
       (): void => {
-        this.orientationRestartPending = false;
-        this.resumeOrientationRestart();
+        if (revision === this.orientationRestartRevision) {
+          this.orientationRestartTimer = -1;
+          this.resumeOrientationRestart();
+        }
       },
       500
     );
+  }
+
+  /** Cancels a delayed orientation restart so an explicit stop remains stopped. */
+  private cancelOrientationRestart(): void {
+    this.orientationRestartRevision++;
+    if (this.orientationRestartTimer >= 0) {
+      clearTimeout(this.orientationRestartTimer);
+      this.orientationRestartTimer = -1;
+    }
   }
 
   /**
@@ -1237,15 +1257,13 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
       return;
     }
 
-    const operation: Promise<void> = this.lifecycleManager.run(
-      RealtimeOperationKind.GENERATION,
-      null,
+    const startup = new RealtimeStartup(this.timing);
+    const operation: Promise<void> = this.lifecycleManager.runGeneration(
+      startup,
       async (token: RealtimeOperationToken): Promise<void> => {
+        startup.recordStage(RealtimeTimingStage.LOCAL_STREAM_PREPARATION);
         token.setFailureScope(RealtimeTerminationScope.CONNECTION);
-        await this.performStartGeneration(
-          undefined,
-          token
-        );
+        await this.performStartGeneration(undefined, token);
       }
     );
 
@@ -1259,8 +1277,10 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
         );
       }
     }).finally((): void => {
-      this.orientationRestartCompletion = null;
-      this.restartGenerationIfOrientationDrifted();
+      if (this.orientationRestartCompletion === operation) {
+        this.orientationRestartCompletion = null;
+        this.restartGenerationIfOrientationDrifted();
+      }
     });
   }
 
@@ -1297,15 +1317,16 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
 
     const newContext: RealtimeContext | undefined =
       input instanceof RealtimeMediaStream ? context : input;
-    this.generationManager.update(
+    const update: Promise<void> = this.generationManager.update(
       taskId,
       videoFormat,
       newContext,
       faceRestoration
     );
+    const updated: Promise<void> = Promise.all([completion, update]).then((): void => {});
 
     if (input instanceof RealtimeMediaStream) {
-      return completion.then((): RealtimeMediaStream => {
+      return updated.then((): RealtimeMediaStream => {
         const remoteStream: RealtimeMediaStream | null = this.connectionManager.currentRemoteStream;
         if (remoteStream === null) {
           throw new XmaxError(
@@ -1316,7 +1337,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
         return remoteStream;
       });
     }
-    return completion;
+    return updated;
   }
 
   /**
@@ -1369,22 +1390,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
         this.streamController.setVideoEncoderConfig(rebased.uplink);
         const taskId: string | undefined = this.currentState.taskId;
         if (!orientationChanged && current === RealtimeConnectionState.GENERATING && taskId !== undefined) {
-          try {
-            const target: ImageSize = this.resolveQualityTarget(rebased);
-            this.streamController.changeTargetSize(
-              taskId,
-              target
-            );
-            this.connectionManager.updateTargetSize(
-              target,
-              format
-            );
-          } catch (error) {
-            XmaxLogger.warn(
-              'Failed to update return size after media change: ' + String(error),
-              'Quality'
-            );
-          }
+          void this.updateTargetSizeForMedia(taskId, format, rebased);
         }
       }
     }
@@ -1400,10 +1406,39 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
       this.restartGenerationIfOrientationDrifted(format);
     } else {
       // Resolution changes preserving orientation still use change_condition.
-      this.generationManager.updateVideoFormat(format);
+      void this.generationManager.updateVideoFormat(format).catch((error: Object): void => {
+        if (XmaxError.from(error).code !== XmaxErrorCode.CANCELLED) {
+          XmaxLogger.warn('Failed to update generation format: ' + String(error), 'Realtime');
+        }
+      });
     }
 
     this.connectionManager.updateVideoFormat(format);
+  }
+
+  /** Submits the new downlink size while the task, media format, and quality level still match. */
+  private async updateTargetSizeForMedia(
+    taskId: string,
+    format: RealtimeVideoFormat,
+    quality: QualityConfiguration
+  ): Promise<void> {
+    const ensureCurrent = (): void => {
+      const current: QualityConfiguration | undefined = this.streamController.qualityConfiguration;
+      if (this.currentState.taskId !== taskId || current === undefined ||
+        !QualityVideoFormat.same(current.baseline, format) || current.downlinkLevel !== quality.downlinkLevel) {
+        throw new XmaxError(XmaxErrorCode.CANCELLED, 'Downlink configuration changed during signal submission');
+      }
+    };
+    try {
+      const target: ImageSize = this.resolveQualityTarget(quality);
+      await this.streamController.changeTargetSize(taskId, target, ensureCurrent);
+      ensureCurrent();
+      this.connectionManager.updateTargetSize(target, format);
+    } catch (error) {
+      if (XmaxError.from(error).code !== XmaxErrorCode.CANCELLED) {
+        XmaxLogger.warn('Failed to update return size after media change: ' + String(error), 'Quality');
+      }
+    }
   }
 
   /**
@@ -1415,6 +1450,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
   disconnect(
     reason: RealtimeReason = RealtimeReason.NORMAL
   ): Promise<void> {
+    this.cancelOrientationRestart();
     const current: RealtimeState = this.currentState;
     if ((current.connectionState === RealtimeConnectionState.IDLE ||
       current.connectionState === RealtimeConnectionState.READY ||
@@ -1432,11 +1468,20 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
     );
   }
 
+  /** Stops generation and optionally local publication while retaining the room and preview. */
+  stopGeneration(
+    unpublishStream: boolean = true
+  ): Promise<void> {
+    this.cancelOrientationRestart();
+    return this.lifecycleManager.stopGeneration(unpublishStream);
+  }
+
   /**
    * Silences media immediately, then waits for active operations before releasing all realtime
    * resources.
    */
   close(): Promise<void> {
+    this.cancelOrientationRestart();
     this.renderController.stopRemoteFrameDelivery();
     const wasClosing: boolean = this.lifecycleManager.isClosing;
     const closing: Promise<void> = this.lifecycleManager.terminate(
@@ -1561,59 +1606,48 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
       return joined;
     }
 
-    let measurement: RealtimeTimingRun | null = null;
-    const operation = this.lifecycleManager.run<void | RealtimeMediaStream>(
-      RealtimeOperationKind.GENERATION,
-      null,
+    const startup = new RealtimeStartup(this.timing);
+    const operation = this.lifecycleManager.runGeneration<void | RealtimeMediaStream>(
+      startup,
       async (token: RealtimeOperationToken): Promise<void | RealtimeMediaStream> => {
-        // Begin timing only after acquiring ownership; condition updates and rejected requests retain existing measurements.
         if (restart || this.currentState.connectionState !== RealtimeConnectionState.GENERATING) {
-          measurement = this.timing.begin();
+          startup.recordStage(RealtimeTimingStage.LOCAL_STREAM_PREPARATION);
+        } else {
+          startup.markConditionUpdate();
         }
-        try {
-          if (resolvedInput instanceof RealtimeMediaStream) {
-            return await this.startGenerationWithStream(
-              resolvedInput,
-              context,
-              token,
-              resolvedFaceRestoration,
-              restart,
-              extraParams
-            );
-          }
-
-          await this.performStartGeneration(
+        if (resolvedInput instanceof RealtimeMediaStream) {
+          return await this.startGenerationWithStream(
             resolvedInput,
+            context,
             token,
             resolvedFaceRestoration,
             restart,
             extraParams
           );
+        }
 
-          if (options !== undefined) {
-            const remote: RealtimeMediaStream | null = this.connectionManager.currentRemoteStream;
-            if (remote === null) {
-              throw new XmaxError(
-                XmaxErrorCode.RTC_ERROR,
-                'Realtime connection has no remote stream'
-              );
-            }
-            return remote;
+        await this.performStartGeneration(
+          resolvedInput,
+          token,
+          resolvedFaceRestoration,
+          restart,
+          extraParams
+        );
+
+        if (options !== undefined) {
+          const remote: RealtimeMediaStream | null = this.connectionManager.currentRemoteStream;
+          if (remote === null) {
+            throw new XmaxError(
+              XmaxErrorCode.RTC_ERROR,
+              'Realtime connection has no remote stream'
+            );
           }
-        } finally {
-          this.timing.endOperation(measurement);
+          return remote;
         }
       }
     );
 
-    return operation.catch((error: Object): void | RealtimeMediaStream => {
-      // Use this operation's timing record after lifecycle cleanup to avoid disturbing a newer retry.
-      this.timing.finishFailure(
-        error,
-        measurement
-      );
-      throw XmaxError.from(error);
-    }).finally((): void => {
+    return operation.finally((): void => {
       // Recheck orientation after initial confirmation, when operation ownership prevented immediate restart.
       this.restartGenerationIfOrientationDrifted();
     });
@@ -1679,7 +1713,8 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
       token,
       faceRestoration,
       restart,
-      extraParams
+      extraParams,
+      true
     );
 
     return remoteStream;
@@ -1695,13 +1730,15 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
    * @param token The token verifying operation ownership and cancellation.
    * @param faceRestoration Whether to enable face restoration.
    * @param restart Whether to replace the task; defaults to false.
+   * @param publishIfNeeded Whether the caller supplied a local stream to publish.
    */
   private async performStartGeneration(
     context: RealtimeContext | undefined,
     token: RealtimeOperationToken,
     faceRestoration?: boolean,
     restart: boolean = false,
-    extraParams?: RealtimeGenerationParameters
+    extraParams?: RealtimeGenerationParameters,
+    publishIfNeeded: boolean = false
   ): Promise<void> {
     token.ensureCurrent();
     const sessionId: string = this.connectionManager.currentSessionId;
@@ -1713,6 +1750,15 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
       throw new XmaxError(
         XmaxErrorCode.RTC_ERROR,
         'Realtime connection is not open'
+      );
+    }
+
+    const includeAudio: boolean = this.mediaController.hasAudio;
+    const needsPublication: boolean = !this.streamController.hasLocalPublication(includeAudio);
+    if (needsPublication && !publishIfNeeded) {
+      throw new XmaxError(
+        XmaxErrorCode.INVALID_CONFIGURATION,
+        'Publish a local stream by passing it to startGeneration'
       );
     }
 
@@ -1737,13 +1783,15 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
     }
 
     if (current.connectionState === RealtimeConnectionState.GENERATING && current.taskId !== undefined) {
-      this.generationManager.update(
+      await token.wait(this.generationManager.update(
         current.taskId,
         videoFormat,
         context,
         faceRestoration,
-        extraParams
-      );
+        extraParams,
+        (): void => token.ensureCurrent(),
+        token.startup
+      ));
       token.ensureCurrent();
       return;
     }
@@ -1770,6 +1818,13 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
 
     token.ensureCurrent();
     this.mediaController.setLocalAudioPreviewEnabled(false);
+    if (needsPublication) {
+      await this.mediaController.startMicrophoneCapture();
+      token.ensureCurrent();
+      this.streamController.publishLocalStream(includeAudio, token.startup);
+      token.ensureCurrent();
+      token.setFailureScope(RealtimeTerminationScope.GENERATION);
+    }
 
     // Record submitted orientation for drift detection during confirmation; condition updates do not change dimensions.
     this.lastSubmittedFormat = videoFormat;
@@ -1778,18 +1833,17 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
         videoFormat,
         context,
         (): void => token.ensureCurrent(),
-        (confirmation: Promise<void>): Promise<void> => token.wait(confirmation),
+        {
+          waitForConfirmation: (confirmation: Promise<void>): Promise<void> => token.wait(confirmation),
+          waitForFirstFrame: (): Promise<void> =>
+            token.wait(this.renderController.waitUntilRemoteFrameReady(token.startup === undefined)),
+          startup: token.startup
+        },
         faceRestoration,
         this.connectionManager.currentTargetSize,
         extraParams
       );
       token.ensureCurrent();
-
-      const waitsForFrame: boolean = !this.generationManager.usesStaticInput;
-      if (waitsForFrame) {
-        await token.wait(this.renderController.waitUntilRemoteFrameReady());
-        token.ensureCurrent();
-      }
 
       if (this.localVideoPlaybackState === LocalVideoPlaybackState.PAUSE) {
         await token.wait(this.renderController.freezeRemoteVideo());
@@ -1834,10 +1888,6 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
             taskId
           );
         }
-      );
-      this.timing.finish(
-        taskId,
-        !waitsForFrame
       );
     } catch (error) {
       this.restoreLocalAudioPreview();
@@ -1884,10 +1934,10 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
 
     this.qualityPending = true;
     // Notify the synchronous user listener first; a user operation may cause this background sample to be skipped.
-    void Promise.resolve().then((): void => {
+    void Promise.resolve().then(async (): Promise<void> => {
       if (this.currentState.taskId !== taskId) { return; }
 
-      const accepted: boolean = this.lifecycleManager.runAdaptiveConfiguration((token: RealtimeOperationToken): void => {
+      const accepted: boolean = await this.lifecycleManager.runAdaptiveConfiguration(async (token: RealtimeOperationToken): Promise<void> => {
         if (this.currentState.taskId !== taskId) { return; }
 
         const change: QualityChange = this.streamController.proposeQuality(
@@ -1901,7 +1951,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
 
           token.ensureCurrent();
           try {
-            this.applyQualityLevel(
+            await this.applyQualityLevel(
               level,
               downlink,
               taskId,
@@ -1936,12 +1986,12 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
    * @param taskId The current generation task identifier.
    * @param token The token verifying operation ownership and cancellation.
    */
-  private applyQualityLevel(
+  private async applyQualityLevel(
     level: number,
     downlink: boolean,
     taskId: string,
     token: RealtimeOperationToken
-  ): void {
+  ): Promise<void> {
     const configuration: QualityConfiguration | undefined = this.streamController.qualityConfiguration;
     if (configuration === undefined) { return; }
 
@@ -1959,10 +2009,11 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
         const target: ImageSize = this.resolveQualityTarget(candidate);
         const previous: ImageSize | undefined = this.connectionManager.currentTargetSize;
         if (previous === undefined || previous.width !== target.width || previous.height !== target.height) {
-          this.streamController.changeTargetSize(
+          await token.wait(this.streamController.changeTargetSize(
             taskId,
-            target
-          );
+            target,
+            (): void => token.ensureCurrent()
+          ));
           token.ensureCurrent();
           this.connectionManager.updateTargetSize(
             target,
@@ -2072,7 +2123,27 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
     scope: RealtimeTerminationScope,
     taskId: string
   ): Promise<string | undefined> {
+    this.cancelOrientationRestart();
     this.renderController.stopRemoteFrameDelivery();
+
+    if (scope <= RealtimeTerminationScope.PUBLICATION) {
+      try {
+        this.generationManager.stop(taskId, true);
+      } finally {
+        try {
+          if (scope === RealtimeTerminationScope.PUBLICATION) {
+            try {
+              await this.mediaController.stopMicrophoneCapture();
+            } finally {
+              this.streamController.unpublishLocalStream();
+            }
+          }
+        } finally {
+          this.restoreLocalAudioPreview();
+        }
+      }
+      return this.connectionManager.currentSessionId || undefined;
+    }
 
     try {
       await this.mediaController.stopMicrophoneCapture();

@@ -19,7 +19,9 @@ import { RealtimeContext } from '../service/realtime/RealtimeContext';
 import { RealtimeNetworkQualityListener } from '../service/realtime/RealtimeNetworkQuality';
 import { RealtimePerformanceAlarmListener } from '../service/realtime/RealtimePerformanceAlarm';
 import { RealtimePoint } from '../service/realtime/RealtimePoint';
+import { RealtimeSession } from '../service/realtime/RealtimeSession';
 import { RealtimeSessionConnection } from '../service/realtime/RealtimeSessionConnection';
+import { RealtimeStartup } from '../service/realtime/RealtimeStartup';
 import { RealtimeVideoFormat } from '../service/realtime/RealtimeVideoFormat';
 
 /** The stream layer interface used by Core and business components. */
@@ -112,8 +114,9 @@ export interface StreamControlling {
    */
   changeTargetSize(
     taskId: string,
-    targetSize: ImageSize
-  ): void;
+    targetSize: ImageSize,
+    ensureCurrent?: () => void
+  ): Promise<void>;
 
   /** The remote volume in 0 to 1 at RTC percentage precision. */
   readonly remoteAudioVolume: number;
@@ -167,12 +170,16 @@ export interface StreamControlling {
    * @param includeLocalAudio Whether to publish local audio with video.
    * @param ensureActive The callback checking connection validity across asynchronous boundaries.
    * @param beforePublish The optional preparation to complete after joining and before publication.
+   * @param session The server session receiving relayed generation commands.
+   * @param startup The generation request owning this connection, if any.
    */
   connect(
     connection: RealtimeSessionConnection,
     includeLocalAudio: boolean,
     ensureActive: () => void,
-    beforePublish?: () => Promise<void>
+    beforePublish?: () => Promise<void>,
+    session?: RealtimeSession,
+    startup?: RealtimeStartup
   ): Promise<void>;
 
   /**
@@ -181,6 +188,15 @@ export interface StreamControlling {
    * The Promise fulfills after stream cleanup.
    */
   disconnect(): Promise<void>;
+
+  /** Checks whether video and any required audio are published in the room. */
+  hasLocalPublication(includeAudio: boolean): boolean;
+
+  /** Publishes local video and optional audio without joining again. */
+  publishLocalStream(includeAudio: boolean, startup?: RealtimeStartup): void;
+
+  /** Unpublishes local audio and video while retaining the room. */
+  unpublishLocalStream(): void;
 
   /**
    * Updates local audio publication.
@@ -230,7 +246,9 @@ export interface StreamControlling {
     faceRestoration?: boolean,
     targetSize?: ImageSize,
     paddingContain?: boolean,
-    extraParams?: RealtimeGenerationParameters
+    extraParams?: RealtimeGenerationParameters,
+    startup?: RealtimeStartup,
+    ensureCurrent?: () => void
   ): Promise<void>;
 
   /** Activates matched result audio after first-frame readiness. */
@@ -254,16 +272,20 @@ export interface StreamControlling {
     faceRestoration?: boolean,
     targetSize?: ImageSize,
     paddingContain?: boolean,
-    extraParams?: RealtimeGenerationParameters
-  ): void;
+    extraParams?: RealtimeGenerationParameters,
+    ensureCurrent?: () => void,
+    startup?: RealtimeStartup
+  ): Promise<void>;
 
   /**
    * Stops a generation task and clears its result stream.
    *
    * @param taskId The task to stop; an empty string selects the current task.
+   * @param throwOnSendFailure Whether to propagate a stop signal failure.
    */
   stopGeneration(
-    taskId: string
+    taskId: string,
+    throwOnSendFailure?: boolean
   ): void;
 
   /**
