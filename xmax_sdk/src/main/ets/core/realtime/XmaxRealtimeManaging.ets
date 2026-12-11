@@ -23,6 +23,7 @@ import {
   RealtimeStateListener
 } from '../../service/realtime/RealtimeState';
 import { RealtimeVideoFormat } from '../../service/realtime/RealtimeVideoFormat';
+import { RealtimeCameraRatio } from '../../service/realtime/RealtimeCameraRatio';
 import { RealtimeCameraZoom } from '../../service/realtime/RealtimeCameraZoom';
 import {
   LocalVideoPlaybackState,
@@ -231,14 +232,25 @@ export interface XmaxRealtimeManaging {
   /**
    * Updates a ready, disconnected camera stream while retaining its track and view bindings.
    *
-   * The Promise fulfills after output and track configuration. It rejects for an invalid state or
-   * format, a conflicting or cancelled operation, or configuration failure.
+   * A changed format takes effect when capture delivers its first frame in the new format to the
+   * local preview path. If configuration or first-frame delivery fails, the SDK attempts to
+   * restore the previous format before rejecting the Promise.
    *
-   * @param videoFormat The new output dimensions, frame rate, and encoding settings. Dimensions
-   * must satisfy the model's camera constraints.
+   * @param videoFormat The output dimensions, frame rate, and encoder settings.
    */
   updateCameraFormat(
     videoFormat: RealtimeVideoFormat
+  ): Promise<void>;
+
+  /**
+   * Changes the framing ratio while retaining the track, frame rate, and encoder settings.
+   *
+   * A changed ratio uses the same first-frame and restoration behavior as a full format update.
+   *
+   * @param videoFormat The framing ratio used to select the model's output dimensions.
+   */
+  updateCameraFormat(
+    videoFormat: RealtimeCameraRatio
   ): Promise<void>;
 
   /**

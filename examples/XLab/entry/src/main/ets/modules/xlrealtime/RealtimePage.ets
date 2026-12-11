@@ -6,8 +6,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   DefaultTrajectoryEffectRenderer,
   LocalVideoPlaybackState,
+  RealtimeCameraRatio,
   RealtimeQualityLevel,
-  RealtimeVideoFormat,
   TrajectoryEffectRendering,
   VideoContentMode,
   XmaxRealtimeDualVideo
@@ -591,14 +591,14 @@ export struct RealtimePage {
             onToggle: (): void => { this.toggleStatistics(); }
           })
             .position({ right: 8, top: 192 })
-          if (this.state.supportedCameraFormats.length > 1 || this.state.cameraZoom !== undefined) {
+          if (this.state.supportedCameraRatios.length > 1 || this.state.cameraZoom !== undefined) {
             Column() {
-              if (this.state.supportedCameraFormats.length > 1) {
+              if (this.state.supportedCameraRatios.length > 1) {
                 RealtimeCameraFormatButton({
                   state: this.state,
                   isCameraSwitching: this.isCameraSwitchTransitionActive,
-                  onSelect: (format: RealtimeVideoFormat): void => {
-                    void this.viewModel.updateCameraFormat(format);
+                  onSelect: (ratio: RealtimeCameraRatio): void => {
+                    void this.viewModel.updateCameraRatio(ratio);
                   }
                 })
               }

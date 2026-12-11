@@ -129,7 +129,7 @@ export class ExternalVideoController {
       ),
       format,
       hasAudio,
-      (frame): void => this.streamController.pushLocalVideoFrame(frame),
+      (frame): void => { this.streamController.pushLocalVideoFrame(frame); },
       (frame): void => this.streamController.pushLocalAudioFrame(frame),
       this.errorListener
     );

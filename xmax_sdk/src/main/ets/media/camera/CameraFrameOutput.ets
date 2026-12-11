@@ -64,6 +64,9 @@ export class CameraFrameOutput {
   /** The display orientation associated with the current output dimensions. */
   private isDisplayLandscape: boolean = false;
 
+  /** Whether the output keeps its selected framing ratio across display changes. */
+  private fixedFraming: boolean = false;
+
   // Display observation and resource release state
 
   /** Whether display orientation observation is installed. */
@@ -156,12 +159,14 @@ export class CameraFrameOutput {
    * @param captureFrameRate The capture frame rate, in fps.
    * @param observeDisplayChange Whether output format follows display orientation.
    * @param preserveDimensions Whether to apply exact dimensions instead of the startup display's orientation.
+   * @param fixedFraming Whether the configured dimensions are independent of display orientation.
    */
   configure(
     videoFormat: RealtimeVideoFormat,
     captureFrameRate: number,
     observeDisplayChange: boolean = true,
-    preserveDimensions: boolean = false
+    preserveDimensions: boolean = false,
+    fixedFraming: boolean = false
   ): void {
     if (this.isReleased) {
       return;
@@ -178,13 +183,14 @@ export class CameraFrameOutput {
     const currentDisplay: display.Display = display.getDefaultDisplaySync();
     const rotation: VideoRotation = this.rotationForDisplay(currentDisplay.rotation * 90);
     this.configureNative(
-      preserveDimensions ? videoFormat : this.formatForDisplay(
+      preserveDimensions || fixedFraming ? videoFormat : this.formatForDisplay(
         videoFormat,
         currentDisplay
       ),
       captureFrameRate,
       rotation
     );
+    this.fixedFraming = fixedFraming;
     this.isDisplayLandscape = this.displayIsLandscape(currentDisplay);
   }
 
@@ -202,7 +208,7 @@ export class CameraFrameOutput {
 
     const currentDisplay: display.Display = display.getDefaultDisplaySync();
     const landscape: boolean = this.displayIsLandscape(currentDisplay);
-    const outputFormat: RealtimeVideoFormat = landscape === this.isDisplayLandscape ? format :
+    const outputFormat: RealtimeVideoFormat = this.fixedFraming || landscape === this.isDisplayLandscape ? format :
       format.resized(
         format.height,
         format.width

@@ -91,12 +91,13 @@ export interface MediaControlling extends InteractionControlling {
   updateCameraOrientation(): void;
 
   /**
-   * Updates the active camera output while retaining its track and view bindings.
+   * Updates the active camera output and waits for a frame in the new format on the same track.
    *
    * @param videoFormat The new output dimensions, frame rate, and encoding settings.
    */
   updateCameraFormat(
-    videoFormat: RealtimeVideoFormat
+    videoFormat: RealtimeVideoFormat,
+    fixedFraming?: boolean
   ): Promise<void>;
 
   /** Submits a zoom multiplier within the active camera's supported range. */

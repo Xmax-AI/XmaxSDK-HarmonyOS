@@ -193,10 +193,11 @@ export interface StreamControlling {
    * Submits a local external video frame.
    *
    * @param frame The local video frame ready for RTC.
+   * @returns Whether RTC accepted the frame.
    */
   pushLocalVideoFrame(
     frame: VideoFrame
-  ): void;
+  ): boolean;
 
   /**
    * Submits a local external audio frame.

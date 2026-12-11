@@ -112,11 +112,12 @@ export interface RtcManaging {
    *
    * @param frame The video frame.
    * @param seiData The metadata sent with the video frame.
+   * @returns Whether RTC accepted the frame.
    */
   pushExternalVideoFrame(
     frame: VideoFrame,
     seiData?: Uint8Array
-  ): void;
+  ): boolean;
 
   /**
    * Submits an external audio frame.

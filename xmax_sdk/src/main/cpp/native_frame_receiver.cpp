@@ -54,6 +54,14 @@ struct FramePacket {
 
   /** The media processing failure description, if any. */
   std::string error;
+
+  /** The output revision at conversion and the latest revision at delivery. */
+  uint64_t configurationRevision = 0;
+  std::shared_ptr<std::atomic<uint64_t>> currentConfigurationRevision;
+
+  bool MatchesConfiguration() const {
+    return configurationRevision == currentConfigurationRevision->load();
+  }
 };
 
 /** Camera output dimensions, rotation, and frame-rate constraints. */
@@ -216,12 +224,14 @@ public:
 
     std::lock_guard<std::mutex> lock(configurationMutex_);
     configuration_ = configuration;
+    configurationRevision_->fetch_add(1);
     return true;
   }
 
   /** Stops output and workers, then releases the file, media resources, and callback references. */
   void Stop() {
     const bool wasRunning = running_.exchange(false);
+    configurationRevision_->fetch_add(1);
     if (receiver_ != nullptr && listenerRegistered_) {
       OH_ImageReceiverNative_Off(receiver_);
       listenerRegistered_ = false;
@@ -285,7 +295,7 @@ private:
     if (packet == nullptr) {
       return;
     }
-    if (env == nullptr || callback == nullptr) {
+    if (env == nullptr || callback == nullptr || !packet->MatchesConfiguration()) {
       delete packet;
       return;
     }
@@ -360,6 +370,7 @@ private:
     {
       std::lock_guard<std::mutex> lock(configurationMutex_);
       outputConfiguration = configuration_;
+      processingRevision_ = configurationRevision_->load();
     }
 
     OH_ImageNative *image = nullptr;
@@ -563,7 +574,9 @@ private:
    * @param packet The packet to consume, deliver, or release.
    */
   void Dispatch(FramePacket *packet) {
-    if (listener_ == nullptr ||
+    packet->configurationRevision = processingRevision_;
+    packet->currentConfigurationRevision = configurationRevision_;
+    if (!packet->MatchesConfiguration() || listener_ == nullptr ||
         napi_call_threadsafe_function(listener_, packet, napi_tsfn_nonblocking) != napi_ok) {
       delete packet;
     }
@@ -603,6 +616,13 @@ private:
 
   /** The configuration for the current operation. */
   OutputConfiguration configuration_;
+
+  /** The latest configuration revision, shared with queued ArkTS deliveries. */
+  const std::shared_ptr<std::atomic<uint64_t>> configurationRevision_ =
+      std::make_shared<std::atomic<uint64_t>>(0);
+
+  /** The revision of the image currently being processed by the worker. */
+  uint64_t processingRevision_ = 0;
 
   // Frame sampling and pixel conversion caches
 

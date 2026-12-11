@@ -52,6 +52,7 @@ export {
   RealtimeVideoEncoderPreference
 } from './src/main/ets/service/realtime/RealtimeVideoFormat';
 export { RealtimeQualityLevel } from './src/main/ets/stream/quality/RealtimeQualityLevel';
+export { RealtimeCameraRatio } from './src/main/ets/service/realtime/RealtimeCameraRatio';
 export { RealtimeCameraZoom } from './src/main/ets/service/realtime/RealtimeCameraZoom';
 export {
   RealtimeVideoTrack

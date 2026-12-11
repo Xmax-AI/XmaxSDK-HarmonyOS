@@ -10,6 +10,7 @@
 
 import { XmaxError, XmaxErrorCode } from '../../foundation/errors/XmaxError';
 import { RealtimeVideoFormat } from './RealtimeVideoFormat';
+import { RealtimeCameraRatio } from './RealtimeCameraRatio';
 import { ImageSize } from '../media/ImageSize';
 
 /** A realtime generation model supported by XmaxSDK. */
@@ -56,33 +57,34 @@ export class ModelDefinition {
    * requests must match a bucket exactly; images and videos retain their aspect ratio.
    */
   get resolutionBuckets(): ImageSize[] {
+    return Array.from(this.cameraSizes().values());
+  }
+
+  /** Resolves a camera framing ratio to the model's output dimensions. */
+  resolveCameraFormat(ratio: RealtimeCameraRatio): RealtimeVideoFormat {
+    const size: ImageSize | undefined = this.cameraSizes().get(ratio);
+    if (size === undefined) {
+      throw new XmaxError(
+        XmaxErrorCode.INVALID_CONFIGURATION,
+        `Model ${this.name} does not support camera ratio ${ratio}`
+      );
+    }
+    return new RealtimeVideoFormat(size.width, size.height, this.defaultFrameRate);
+  }
+
+  private cameraSizes(): Map<RealtimeCameraRatio, ImageSize> {
     switch (this.name) {
       case RealtimeModel.X2_0:
-        return [];
+        return new Map<RealtimeCameraRatio, ImageSize>();
       case RealtimeModel.X2_1:
       case RealtimeModel.X2_2_SLA:
-        return [
-          new ImageSize(
-            1920,
-            1080
-          ),
-          new ImageSize(
-            1080,
-            1920
-          ),
-          new ImageSize(
-            1408,
-            1408
-          ),
-          new ImageSize(
-            1152,
-            1536
-          ),
-          new ImageSize(
-            1536,
-            1152
-          )
-        ];
+        return new Map<RealtimeCameraRatio, ImageSize>([
+          [RealtimeCameraRatio.RATIO_16_9, new ImageSize(1920, 1080)],
+          [RealtimeCameraRatio.RATIO_9_16, new ImageSize(1080, 1920)],
+          [RealtimeCameraRatio.RATIO_1_1, new ImageSize(1408, 1408)],
+          [RealtimeCameraRatio.RATIO_3_4, new ImageSize(1152, 1536)],
+          [RealtimeCameraRatio.RATIO_4_3, new ImageSize(1536, 1152)]
+        ]);
     }
   }
 

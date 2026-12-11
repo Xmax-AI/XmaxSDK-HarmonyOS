@@ -340,15 +340,16 @@ export class MediaController implements MediaControlling {
   }
 
   /**
-   * Updates the active camera output while retaining its track and view bindings.
+   * Updates the active camera output and waits for a frame in the new format on the same track.
    *
    * @param videoFormat The new output dimensions, frame rate, and encoding settings.
    */
   async updateCameraFormat(
-    videoFormat: RealtimeVideoFormat
+    videoFormat: RealtimeVideoFormat,
+    fixedFraming: boolean = false
   ): Promise<void> {
     await this.updateCameraSource(
-      (): Promise<RealtimeMediaStream> => this.cameraController.updateVideoFormat(videoFormat)
+      (): Promise<RealtimeMediaStream> => this.cameraController.updateVideoFormat(videoFormat, fixedFraming)
     );
   }
 

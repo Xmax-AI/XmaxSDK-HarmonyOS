@@ -434,12 +434,13 @@ export class StreamController implements StreamControlling, RtcEventListener {
    * Submits a local external video frame.
    *
    * @param frame The local video frame ready for RTC.
+   * @returns Whether RTC accepted the frame.
    */
   pushLocalVideoFrame(
     frame: VideoFrame
-  ): void {
+  ): boolean {
     const task: GenerationTask | null = this.currentTask;
-    this.rtcManager.pushExternalVideoFrame(
+    return this.rtcManager.pushExternalVideoFrame(
       frame,
       task?.nextSeiData()
     );

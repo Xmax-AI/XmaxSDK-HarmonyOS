@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   CameraPosition,
+  RealtimeCameraRatio,
   UplinkVideoStatistics,
   DownlinkVideoStatistics,
   RealtimeNetworkQuality,
@@ -17,7 +18,6 @@ import {
   RealtimeMediaFrame,
   RealtimeModels,
   RealtimeState,
-  RealtimeVideoFormat,
   XmaxClient,
   XmaxConfiguration,
   XmaxLoggerOption,
@@ -30,7 +30,7 @@ import { Reference, ReferenceUploadState } from '../../reference/Reference';
 import { ReferenceCategory } from '../../reference/ReferenceCategory';
 import { ReferenceDataSource } from '../../reference/ReferenceDataSource';
 import { ReferenceUploading } from '../../reference/ReferenceUploader';
-import { RealtimeReferenceItemState, RealtimeViewState } from '../model/RealtimeViewState';
+import { cameraRatioForSize, RealtimeReferenceItemState, RealtimeViewState } from '../model/RealtimeViewState';
 import { RealtimeVideoRecorder } from '../../recording/RealtimeVideoRecorder';
 import { RealtimeRecordingState } from '../../recording/RealtimeRecordingState';
 import { RealtimeFileVideoSource } from '../../external/RealtimeFileVideoSource';
@@ -346,9 +346,10 @@ export class RealtimeViewModel {
       );
       connectingManager = manager;
       this.realtimeManager = manager;
-      this.state.supportedCameraFormats = manager.options.model.resolutionBuckets.map(
-        size => manager.options.model.defaultCameraVideoFormat.resized(size.width, size.height)
-      );
+      this.state.supportedCameraRatios = manager.options.model.resolutionBuckets.flatMap((size): RealtimeCameraRatio[] => {
+        const ratio: RealtimeCameraRatio | undefined = cameraRatioForSize(size.width, size.height);
+        return ratio === undefined ? [] : [ratio];
+      });
       manager.setUplinkVideoStatisticsListener((statistics: UplinkVideoStatistics | undefined): void => {
         if (this.realtimeManager === manager) {
           this.state.uplinkStatistics = statistics;
@@ -495,21 +496,17 @@ export class RealtimeViewModel {
     );
   }
 
-  async updateCameraFormat(format: RealtimeVideoFormat): Promise<void> {
+  async updateCameraRatio(ratio: RealtimeCameraRatio): Promise<void> {
     const manager: XmaxRealtimeManaging | null = this.realtimeManager;
-    const current: RealtimeVideoFormat | undefined = manager?.currentCameraVideoFormat;
-    if (manager === null || current === undefined || !this.state.canUpdateCameraFormat ||
+    if (manager === null || manager.currentCameraVideoFormat === undefined || !this.state.canUpdateCameraFormat ||
       this.connecting || this.switchingCamera || this.changingLocalMedia || this.generationUpdating) {
-      return;
-    }
-    if (current.width === format.width && current.height === format.height) {
       return;
     }
 
     const revision: number = this.generationRevision;
     this.state.isCameraFormatUpdating = true;
     try {
-      await manager.updateCameraFormat(current.resized(format.width, format.height));
+      await manager.updateCameraFormat(ratio);
       if (this.realtimeManager === manager) {
         this.state.cameraVideoFormat = manager.currentCameraVideoFormat;
       }
@@ -637,7 +634,7 @@ export class RealtimeViewModel {
     this.realtimeManager = null;
     this.state.isQualityChanging = false;
     this.state.isCameraFormatUpdating = false;
-    this.state.supportedCameraFormats = [];
+    this.state.supportedCameraRatios = [];
     this.clearStatistics();
     this.localStream = null;
     this.remoteStream = null;

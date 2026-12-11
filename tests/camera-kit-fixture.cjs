@@ -75,13 +75,14 @@ function createCameraKitFixture(calls = [], options = {}) {
             calls.push(['camera-frame-rate', min, max]);
           }
         },
-        configure(format, fps, _observeDisplayChange, preserveDimensions = false) {
-          this.currentVideoFormat = options.landscape && !preserveDimensions ?
+        configure(format, fps, _observeDisplayChange, preserveDimensions = false, fixedFraming = false) {
+          this.fixedFraming = fixedFraming;
+          this.currentVideoFormat = options.landscape && !preserveDimensions && !fixedFraming ?
             { width: Math.max(format.width, format.height), height: Math.min(format.width, format.height), fps: format.fps } : format;
           calls.push(['camera', this.currentVideoFormat.width, this.currentVideoFormat.height, fps]);
         },
         updateOrientation() {
-          if (options.landscape && this.currentVideoFormat) {
+          if (options.landscape && this.currentVideoFormat && !this.fixedFraming) {
             this.currentVideoFormat = { ...this.currentVideoFormat,
               width: Math.max(this.currentVideoFormat.width, this.currentVideoFormat.height),
               height: Math.min(this.currentVideoFormat.width, this.currentVideoFormat.height) };

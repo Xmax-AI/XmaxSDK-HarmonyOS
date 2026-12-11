@@ -1,7 +1,27 @@
-import { DownlinkVideoStatistics, UplinkVideoStatistics, RealtimeNetworkQuality, RealtimeQualityLevel, LocalVideoPlaybackState, RealtimeCameraZoom, RealtimeConnectionState, RealtimeVideoFormat, RealtimeVideoTrack, VideoContentMode } from '@xmax/sdk';
+import { DownlinkVideoStatistics, UplinkVideoStatistics, RealtimeNetworkQuality, RealtimeQualityLevel, LocalVideoPlaybackState, RealtimeCameraRatio, RealtimeCameraZoom, RealtimeConnectionState, RealtimeVideoFormat, RealtimeVideoTrack, VideoContentMode } from '@xmax/sdk';
 import { Reference } from '../../reference/Reference';
 import { ReferenceCategory } from '../../reference/ReferenceCategory';
 import { RealtimeRecordingState } from '../../recording/RealtimeRecordingState';
+
+/** Maps model output dimensions to the ratio displayed in XLab. */
+export function cameraRatioForSize(width: number, height: number): RealtimeCameraRatio | undefined {
+  let divisor: number = width;
+  let remainder: number = height;
+  while (remainder > 0) {
+    const next: number = divisor % remainder;
+    divisor = remainder;
+    remainder = next;
+  }
+  const ratio: string = `${width / divisor}:${height / divisor}`;
+  // Flash's aligned 1280×704 and 704×1280 outputs represent the widescreen ratios.
+  if (ratio === '20:11') {
+    return RealtimeCameraRatio.RATIO_16_9;
+  }
+  if (ratio === '11:20') {
+    return RealtimeCameraRatio.RATIO_9_16;
+  }
+  return Object.values(RealtimeCameraRatio).find((candidate: RealtimeCameraRatio): boolean => candidate === ratio);
+}
 
 @Observed
 export class RealtimeReferenceItemState {
@@ -64,7 +84,7 @@ export class RealtimeViewState {
   uplinkQualityLevel: RealtimeQualityLevel | undefined = undefined;
   downlinkQualityLevel: RealtimeQualityLevel | undefined = undefined;
   isQualityChanging: boolean = false;
-  supportedCameraFormats: RealtimeVideoFormat[] = [];
+  supportedCameraRatios: RealtimeCameraRatio[] = [];
   isCameraFormatUpdating: boolean = false;
   recordingState: RealtimeRecordingState = RealtimeRecordingState.IDLE;
   isLocalPreviewLoading: boolean = true;
@@ -104,6 +124,11 @@ export class RealtimeViewState {
     return this.connectionState === RealtimeConnectionState.READY &&
       this.localVideoTrack?.position !== undefined && !this.isLocalPreviewLoading &&
       !this.isGenerationStarting && !this.isCameraFormatUpdating;
+  }
+
+  get currentCameraRatio(): RealtimeCameraRatio | undefined {
+    const format: RealtimeVideoFormat | undefined = this.localVideoTrack?.videoFormat;
+    return format === undefined ? undefined : cameraRatioForSize(format.width, format.height);
   }
 
   get canAdjustCameraZoom(): boolean {

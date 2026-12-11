@@ -558,11 +558,12 @@ export class RtcManager implements RtcManaging {
    *
    * @param frame The neutral video frame.
    * @param seiData The metadata sent with the video frame.
+   * @returns Whether RTC accepted the frame.
    */
   pushExternalVideoFrame(
     frame: VideoFrame,
     seiData?: Uint8Array
-  ): void {
+  ): boolean {
     const rtcFrame: VideoFrameData = RtcVideoConverter.convertFrame(
       frame,
       seiData
@@ -575,8 +576,9 @@ export class RtcManager implements RtcManaging {
         'RTC'
       );
 
-      return;
+      return false;
     }
+    return true;
   }
 
   /**

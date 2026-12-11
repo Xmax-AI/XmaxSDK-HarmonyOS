@@ -49,8 +49,9 @@ function managerFixture(modelName = 'x2.0-sla') {
       this.zoomRatio = ratio;
       (calls.cameraZoom ??= []).push(ratio);
     }
-    async updateCameraFormat(format) {
+    async updateCameraFormat(format, fixedFraming) {
       (calls.cameraFormats ??= []).push(format);
+      this.cameraFixedFraming = fixedFraming;
       if (this.formatGate) await this.formatGate.promise;
       if (this.formatError) throw this.formatError;
       format.validate();
@@ -1263,12 +1264,14 @@ test('close releases an external source through the normal media cleanup path', 
 
 function exampleFixture(modelName = 'x2.0-sla') {
   const f = managerFixture(modelName);
+  const { RealtimeCameraRatio: Ratio } = f.load('service/realtime/RealtimeCameraRatio.ets');
   const recorders = [];
   let nextManager = f.manager;
   const load = loadEts({ ...platform,
     '@kit.PerformanceAnalysisKit': { hilog: { error() {} } },
     '@xmax/sdk': {
       CameraPosition: { FRONT: 'front' }, RealtimeConnectionState: f.State,
+      RealtimeCameraRatio: Ratio,
       RealtimeCameraZoom: f.RealtimeCameraZoom,
       LocalVideoPlaybackState: f.load('service/realtime/LocalVideoPlaybackState.ets').LocalVideoPlaybackState,
       RealtimeReasonKind: f.ReasonKind,
@@ -1298,7 +1301,7 @@ function exampleFixture(modelName = 'x2.0-sla') {
   const path = require('node:path');
   const { RealtimeViewModel } = load(path.resolve(__dirname,
     '../examples/XLab/entry/src/main/ets/modules/xlrealtime/mvvm/viewmodel/RealtimeViewModel.ets'));
-  return { ...f, recorders, viewModel: new RealtimeViewModel([]),
+  return { ...f, Ratio, recorders, viewModel: new RealtimeViewModel([]),
     useManager(manager) { nextManager = manager; }
   };
 }
@@ -1320,28 +1323,26 @@ test('XLab reads the camera zoom, submits its widest ratio, and refreshes the ra
   assert.equal(vm.state.canAdjustCameraZoom, false);
 });
 
-test('XLab exposes five camera formats and preserves fps and encoding settings when selecting a ratio', async () => {
+test('XLab sends the selected camera ratio to the SDK and preserves fps and encoder settings', async () => {
   const f = exampleFixture(), vm = f.viewModel;
   await vm.connect({}); await settle();
-  assert.deepEqual(vm.state.supportedCameraFormats.map(format => [format.width, format.height]),
-    [[1920, 1080], [1080, 1920], [1408, 1408], [1152, 1536], [1536, 1152]]);
+  assert.deepEqual(vm.state.supportedCameraRatios, ['16:9', '9:16', '1:1', '3:4', '4:3']);
   assert.equal(vm.state.canUpdateCameraFormat, true);
   const track = vm.localStream.videoTrack;
   const original = new f.Format(1080, 1920, 24, 1500, 7000, 'MaintainQuality');
   f.load('service/realtime/RealtimeVideoTrack.ets').updateRealtimeVideoTrackFormat(track, original);
-  await vm.updateCameraFormat(new f.Format(1408, 1408, 30));
+  await vm.updateCameraRatio(f.Ratio.RATIO_1_1);
+  assert.equal(f.media.cameraFixedFraming, true);
   assert.deepEqual(track.videoFormat, original.resized(1408, 1408));
   assert.equal(vm.localStream.videoTrack, track);
   assert.equal(vm.state.localVideoTrack, track);
   assert.equal(vm.state.cameraVideoFormat, track.videoFormat);
+  assert.equal(vm.state.currentCameraRatio, f.Ratio.RATIO_1_1);
   assert.equal(vm.state.cameraPreviewContentMode, 'fit');
   assert.equal(vm.state.isCameraFormatUpdating, false);
   assert.deepEqual(f.calls.sessions, []);
-  const updates = f.calls.cameraFormats.length;
-  await vm.updateCameraFormat(new f.Format(1408, 1408, 30));
-  assert.equal(f.calls.cameraFormats.length, updates);
   await vm.disconnect();
-  assert.deepEqual(vm.state.supportedCameraFormats, []);
+  assert.deepEqual(vm.state.supportedCameraRatios, []);
   assert.equal(vm.state.cameraVideoFormat, undefined);
 });
 
@@ -1351,9 +1352,9 @@ test('XLab camera preview fills only exact 9:16 formats while keeping the same t
   const track = vm.state.localVideoTrack;
   assert.equal(vm.state.cameraVideoFormat, track.videoFormat);
   assert.equal(vm.state.cameraPreviewContentMode, 'fill');
-  for (const [width, height, mode] of [[1408, 1408, 'fit'], [1920, 1080, 'fit'],
-    [1152, 1536, 'fit'], [1536, 1152, 'fit'], [1080, 1920, 'fill']]) {
-    await vm.updateCameraFormat(new f.Format(width, height, 30));
+  for (const [ratio, mode] of [[f.Ratio.RATIO_1_1, 'fit'], [f.Ratio.RATIO_16_9, 'fit'],
+    [f.Ratio.RATIO_3_4, 'fit'], [f.Ratio.RATIO_4_3, 'fit'], [f.Ratio.RATIO_9_16, 'fill']]) {
+    await vm.updateCameraRatio(ratio);
     assert.equal(vm.state.localVideoTrack, track);
     assert.equal(vm.state.cameraVideoFormat, track.videoFormat);
     assert.equal(vm.state.cameraPreviewContentMode, mode);
@@ -1364,11 +1365,14 @@ test('XLab camera preview fills only exact 9:16 formats while keeping the same t
 test('XLab ignores generation and lens clicks while a camera format update is pending', async () => {
   const f = exampleFixture(), vm = f.viewModel;
   await vm.connect({}); await settle();
+  const original = vm.state.cameraVideoFormat;
   f.media.formatGate = deferred();
-  const pending = vm.updateCameraFormat(new f.Format(1408, 1408, 30));
+  const pending = vm.updateCameraRatio(f.Ratio.RATIO_1_1);
   assert.equal(vm.state.isCameraFormatUpdating, true);
   assert.equal(vm.state.canUpdateCameraFormat, false);
-  await vm.updateCameraFormat(new f.Format(1920, 1080, 30));
+  assert.equal(vm.state.cameraVideoFormat, original);
+  assert.equal(vm.state.currentCameraRatio, f.Ratio.RATIO_9_16);
+  await vm.updateCameraRatio(f.Ratio.RATIO_16_9);
   await vm.switchCamera();
   vm.state.selectedCategoryId = 'free';
   vm.submitPrompt('ignored while changing ratio');
@@ -1381,8 +1385,9 @@ test('XLab ignores generation and lens clicks while a camera format update is pe
   assert.equal(f.calls.sessions.length, 0);
   f.media.formatGate.resolve(); await pending;
   assert.equal(vm.state.canUpdateCameraFormat, true);
+  assert.equal(vm.state.currentCameraRatio, f.Ratio.RATIO_1_1);
   await f.manager.startGeneration(vm.localStream, new f.Context('test'));
-  await vm.updateCameraFormat(new f.Format(1920, 1080, 30));
+  await vm.updateCameraRatio(f.Ratio.RATIO_16_9);
   assert.equal(f.calls.cameraFormats.length, 1);
   assert.equal(vm.state.canUpdateCameraFormat, false);
   await vm.disconnect();
@@ -1394,7 +1399,7 @@ test('XLab ignores an obsolete camera format completion after page closure', asy
   await vm.connect({}); await settle();
   const gate = deferred();
   f.media.formatGate = gate;
-  const pending = vm.updateCameraFormat(new f.Format(1408, 1408, 30));
+  const pending = vm.updateCameraRatio(f.Ratio.RATIO_1_1);
   const close = vm.disconnect();
   assert.equal(vm.state.isCameraFormatUpdating, false);
   gate.resolve(); await pending; await close;

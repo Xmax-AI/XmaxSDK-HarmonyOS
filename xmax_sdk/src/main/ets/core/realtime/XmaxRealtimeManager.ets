@@ -48,6 +48,7 @@ import {
   RealtimeStateListener
 } from '../../service/realtime/RealtimeState';
 import { RealtimeVideoFormat } from '../../service/realtime/RealtimeVideoFormat';
+import { RealtimeCameraRatio } from '../../service/realtime/RealtimeCameraRatio';
 import { RealtimeCameraZoom } from '../../service/realtime/RealtimeCameraZoom';
 import { RealtimeQualityLevel } from '../../stream/quality/RealtimeQualityLevel';
 import { StreamController } from '../../stream/StreamController';
@@ -535,7 +536,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
 
   /** Updates a ready, disconnected camera stream while retaining its track and view bindings. */
   updateCameraFormat(
-    videoFormat: RealtimeVideoFormat
+    videoFormat: RealtimeVideoFormat | RealtimeCameraRatio
   ): Promise<void> {
     if (this.currentState.connectionState !== RealtimeConnectionState.READY ||
       this.currentCameraVideoFormat === undefined) {
@@ -550,16 +551,23 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
       null,
       async (token: RealtimeOperationToken): Promise<void> => {
         this.ensureLocalMediaCanChange();
-        if (this.currentState.connectionState !== RealtimeConnectionState.READY ||
-          this.currentCameraVideoFormat === undefined) {
+        const current: RealtimeVideoFormat | undefined = this.currentCameraVideoFormat;
+        if (this.currentState.connectionState !== RealtimeConnectionState.READY || current === undefined) {
           throw new XmaxError(
             XmaxErrorCode.INVALID_CONFIGURATION,
             'Camera preview must be ready before updating its format'
           );
         }
 
+        let resolved: RealtimeVideoFormat;
+        if (typeof videoFormat === 'string') {
+          const target: RealtimeVideoFormat = this.options.model.resolveCameraFormat(videoFormat);
+          resolved = current.resized(target.width, target.height);
+        } else {
+          resolved = videoFormat;
+        }
         token.ensureCurrent();
-        await this.mediaController.updateCameraFormat(videoFormat);
+        await this.mediaController.updateCameraFormat(resolved, typeof videoFormat === 'string');
         token.ensureCurrent();
       }
     );

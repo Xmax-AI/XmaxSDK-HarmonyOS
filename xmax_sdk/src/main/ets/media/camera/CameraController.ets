@@ -48,6 +48,14 @@ import { CameraFrameOutput } from './CameraFrameOutput';
 const MAXIMUM_CAPTURE_WIDTH: number = 1920;
 const MAXIMUM_CAPTURE_HEIGHT: number = 1440;
 const CAMERA_CAPTURE_FRAME_RATE: number = 30;
+const CAMERA_FIRST_FRAME_TIMEOUT_MS: number = 5000;
+
+interface FirstCameraFrameWait {
+  readonly timer: number;
+  readonly resolve: () => void;
+  readonly reject: (error: XmaxError) => void;
+  encoderFormat: RealtimeVideoFormat;
+}
 
 /** Captures raw CameraKit frames for external RTC video input. */
 export class CameraController {
@@ -110,6 +118,9 @@ export class CameraController {
   /** Whether capture output follows display orientation. */
   private observeDisplayChange: boolean = true;
 
+  /** Whether the caller selected a fixed framing ratio. */
+  private fixedFraming: boolean = false;
+
   /** Whether RTC microphone capture needs to be stopped during cleanup. */
   private isMicrophoneCapturing: boolean = false;
 
@@ -125,6 +136,9 @@ export class CameraController {
 
   /** Whether a valid camera frame has arrived for this source. */
   private hasCapturedFrame: boolean = false;
+
+  /** The update waiting for its first frame. */
+  private firstFrameWait: FirstCameraFrameWait | null = null;
 
   /** Whether a preview view is bound to the camera track. */
   private hasBoundPreview: boolean = false;
@@ -225,10 +239,9 @@ export class CameraController {
     const output = this.frameOutput;
     if (track !== null && format !== undefined && output !== null) {
       output.updateOrientation();
-      this.synchronizeVideoFormat(
-        track,
-        output.currentVideoFormat ?? format
-      );
+      if (this.firstFrameWait === null) {
+        this.synchronizeVideoFormat(track, output.currentVideoFormat ?? format);
+      }
     }
   }
 
@@ -278,14 +291,15 @@ export class CameraController {
   }
 
   /**
-   * Updates camera output without replacing capture resources, the track, or its view bindings.
+   * Updates camera output in place and waits for the first frame in the new format.
    *
    * @param videoFormat The new output dimensions, frame rate, and encoding settings.
    *
    * @returns The local stream retaining its camera track.
    */
   async updateVideoFormat(
-    videoFormat: RealtimeVideoFormat
+    videoFormat: RealtimeVideoFormat,
+    fixedFraming: boolean = false
   ): Promise<RealtimeMediaStream> {
     const track: RealtimeVideoTrack | null = this.activeTrack;
     const previous: RealtimeVideoFormat | undefined = track?.videoFormat;
@@ -305,40 +319,53 @@ export class CameraController {
       );
     }
 
+    const nextFixedFraming: boolean = this.fixedFraming || fixedFraming;
+    if (nextFixedFraming === this.fixedFraming && this.sameVideoFormat(previous, resolved) &&
+      this.sameVideoFormat(output.currentVideoFormat ?? undefined, resolved)) {
+      return new RealtimeMediaStream(StreamId.LOCAL, track);
+    }
+
+    const generation: number = this.captureGeneration;
     this.acceptsFrames = false;
     try {
       output.configure(
         resolved,
         CAMERA_CAPTURE_FRAME_RATE,
         this.observeDisplayChange,
-        true
+        true,
+        nextFixedFraming
       );
-      this.synchronizeVideoFormat(
-        track,
-        resolved
-      );
-    } catch (error) {
-      try {
-        output.configure(
-          previous,
-          CAMERA_CAPTURE_FRAME_RATE,
-          this.observeDisplayChange,
-          true
-        );
-        this.synchronizeVideoFormat(
-          track,
-          previous
-        );
-      } catch (rollbackError) {
-        this.errorListener(XmaxError.from(rollbackError));
-        throw XmaxError.from(error);
-      }
-
+      this.streamController.setVideoEncoderConfig(resolved);
+      const firstFrame: Promise<void> = this.waitForFirstFrame(resolved);
       this.acceptsFrames = true;
+      await firstFrame;
+      if (generation !== this.captureGeneration) {
+        throw new XmaxError(XmaxErrorCode.CANCELLED, 'Camera capture was stopped');
+      }
+      this.fixedFraming = nextFixedFraming;
+    } catch (error) {
+      if (generation === this.captureGeneration) {
+        this.acceptsFrames = false;
+        try {
+          output.configure(
+            previous,
+            CAMERA_CAPTURE_FRAME_RATE,
+            this.observeDisplayChange,
+            true,
+            this.fixedFraming
+          );
+          this.streamController.setVideoEncoderConfig(previous);
+          if (!this.sameVideoFormat(track.videoFormat, previous)) {
+            this.commitVideoFormat(track, previous);
+          }
+          this.acceptsFrames = true;
+        } catch (rollbackError) {
+          this.errorListener(XmaxError.from(rollbackError));
+        }
+      }
       throw XmaxError.from(error);
     }
 
-    this.acceptsFrames = true;
     return new RealtimeMediaStream(
       StreamId.LOCAL,
       track
@@ -396,6 +423,7 @@ export class CameraController {
 
     this.acceptsFrames = false;
     this.captureGeneration += 1;
+    this.finishFirstFrameWait(new XmaxError(XmaxErrorCode.CANCELLED, 'Camera capture was stopped'));
     this.resetPreviewReadiness();
 
     try {
@@ -491,6 +519,7 @@ export class CameraController {
       position
     );
     this.observeDisplayChange = observeDisplayChange;
+    this.fixedFraming = false;
 
     try {
       await this.permissionManager.ensureCameraPermission();
@@ -610,7 +639,8 @@ export class CameraController {
           videoFormat,
           CAMERA_CAPTURE_FRAME_RATE,
           this.observeDisplayChange,
-          this.activeTrack !== null
+          this.activeTrack !== null,
+          this.fixedFraming
         );
         const outputFormat: RealtimeVideoFormat = output.currentVideoFormat ?? videoFormat;
 
@@ -664,7 +694,7 @@ export class CameraController {
         frame,
         generation
       ),
-      (error: XmaxError): void => this.errorListener(error)
+      (error: XmaxError): void => this.handleCaptureFailure(error, generation)
     );
     this.frameOutput = output;
 
@@ -718,25 +748,81 @@ export class CameraController {
     }
 
     try {
-      const format: RealtimeVideoFormat | null | undefined = this.frameOutput?.currentVideoFormat;
-      if (format !== undefined && format !== null) {
-        // Queued frames from before rotation must not overwrite the new format or use its encoder dimensions.
-        if (frame.format.width !== format.width || frame.format.height !== format.height) {
-          return;
-        }
-        if (this.activeTrack !== null) {
-          this.synchronizeVideoFormat(
-            this.activeTrack,
-            format
-          );
-        }
+      const format: RealtimeVideoFormat | undefined = this.frameOutput?.currentVideoFormat ?? undefined;
+      const track: RealtimeVideoTrack | null = this.activeTrack;
+      const wait: FirstCameraFrameWait | null = this.firstFrameWait;
+      if (format !== undefined && (frame.format.width !== format.width || frame.format.height !== format.height)) {
+        return;
       }
 
-      this.streamController.pushLocalVideoFrame(frame);
+      if (wait !== null) {
+        if (format === undefined || track === null) {
+          return;
+        }
+        // Display rotation can change the native output while the first frame is pending.
+        if (!this.sameVideoFormat(wait.encoderFormat, format)) {
+          this.streamController.setVideoEncoderConfig(format);
+          wait.encoderFormat = format;
+        }
+        if (!this.streamController.pushLocalVideoFrame(frame)) {
+          return;
+        }
+        if (!this.sameVideoFormat(track.videoFormat, format)) {
+          this.commitVideoFormat(track, format);
+        }
+      } else {
+        if (format !== undefined && track !== null) {
+          this.synchronizeVideoFormat(track, format);
+        }
+        if (!this.acceptsFrames || generation !== this.captureGeneration) {
+          return;
+        }
+        this.streamController.pushLocalVideoFrame(frame);
+      }
+
+      if (!this.acceptsFrames || generation !== this.captureGeneration || this.firstFrameWait !== wait) {
+        return;
+      }
       this.hasCapturedFrame = true;
+      this.finishFirstFrameWait();
       this.notifyPreviewReadyIfNeeded();
     } catch (error) {
-      this.errorListener(XmaxError.from(error));
+      this.handleCaptureFailure(XmaxError.from(error), generation);
+    }
+  }
+
+  private handleCaptureFailure(error: XmaxError, generation: number): void {
+    if (!this.acceptsFrames || generation !== this.captureGeneration) {
+      return;
+    }
+    if (this.firstFrameWait !== null) {
+      this.finishFirstFrameWait(error);
+    } else {
+      this.errorListener(error);
+    }
+  }
+
+  private waitForFirstFrame(encoderFormat: RealtimeVideoFormat): Promise<void> {
+    return new Promise<void>((resolve: () => void, reject: (error: XmaxError) => void): void => {
+      const timer: number = setTimeout((): void => {
+        this.finishFirstFrameWait(this.cameraError('Timed out waiting for the first camera frame in the new format'));
+      }, CAMERA_FIRST_FRAME_TIMEOUT_MS);
+      this.firstFrameWait = { timer: timer, resolve: resolve, reject: reject, encoderFormat: encoderFormat };
+    });
+  }
+
+  private finishFirstFrameWait(error?: XmaxError): void {
+    const wait: FirstCameraFrameWait | null = this.firstFrameWait;
+    if (wait === null) {
+      return;
+    }
+    this.firstFrameWait = null;
+    clearTimeout(wait.timer);
+    if (error === undefined) {
+      wait.resolve();
+    } else {
+      this.acceptsFrames = false;
+      wait.reject(error);
     }
   }
 
@@ -750,14 +836,21 @@ export class CameraController {
     track: RealtimeVideoTrack,
     format: RealtimeVideoFormat
   ): void {
-    const previous: RealtimeVideoFormat | undefined = track.videoFormat;
-    if (previous?.width === format.width && previous.height === format.height && previous.fps === format.fps &&
-      previous.minimumBitrate === format.minimumBitrate && previous.maximumBitrate === format.maximumBitrate &&
-      previous.encoderPreference === format.encoderPreference) {
+    if (this.sameVideoFormat(track.videoFormat, format)) {
       return;
     }
 
     this.streamController.setVideoEncoderConfig(format);
+    this.commitVideoFormat(track, format);
+  }
+
+  private sameVideoFormat(previous: RealtimeVideoFormat | undefined, format: RealtimeVideoFormat): boolean {
+    return previous?.width === format.width && previous.height === format.height && previous.fps === format.fps &&
+      previous.minimumBitrate === format.minimumBitrate && previous.maximumBitrate === format.maximumBitrate &&
+      previous.encoderPreference === format.encoderPreference;
+  }
+
+  private commitVideoFormat(track: RealtimeVideoTrack, format: RealtimeVideoFormat): void {
     this.formatListener(format);
     updateRealtimeVideoTrackFormat(
       track,

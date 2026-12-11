@@ -1,4 +1,4 @@
-import { RealtimeVideoFormat } from '@xmax/sdk';
+import { RealtimeCameraRatio } from '@xmax/sdk';
 import { XLabLocalization } from '../../../../localization/XLabLocalization';
 import { RealtimeViewState } from '../model/RealtimeViewState';
 
@@ -7,29 +7,17 @@ export struct RealtimeCameraFormatButton {
   @StorageLink(XLabLocalization.REVISION_KEY) private languageRevision: number = 0;
   @ObjectLink state: RealtimeViewState;
   @Prop isCameraSwitching: boolean = false;
-  onSelect: (format: RealtimeVideoFormat) => void = (_format: RealtimeVideoFormat): void => {};
-
-  private ratioLabel(format: RealtimeVideoFormat): string {
-    let divisor: number = format.width;
-    let remainder: number = format.height;
-    while (remainder !== 0) {
-      const next: number = divisor % remainder;
-      divisor = remainder;
-      remainder = next;
-    }
-    return `${format.width / divisor}:${format.height / divisor}`;
-  }
+  onSelect: (ratio: RealtimeCameraRatio) => void = (_ratio: RealtimeCameraRatio): void => {};
 
   @Builder
   private formatMenu() {
     Menu() {
-      ForEach(this.state.supportedCameraFormats, (format: RealtimeVideoFormat) => {
-        MenuItem({ content: this.ratioLabel(format) })
-          .selected(this.state.localVideoTrack?.videoFormat?.width === format.width &&
-            this.state.localVideoTrack?.videoFormat?.height === format.height)
+      ForEach(this.state.supportedCameraRatios, (ratio: RealtimeCameraRatio) => {
+        MenuItem({ content: ratio })
+          .selected(this.state.currentCameraRatio === ratio)
           .enabled(this.state.canUpdateCameraFormat && !this.isCameraSwitching)
-          .onClick((): void => { this.onSelect(format); })
-      }, (format: RealtimeVideoFormat): string => `${format.width}x${format.height}`)
+          .onClick((): void => { this.onSelect(ratio); })
+      }, (ratio: RealtimeCameraRatio): string => ratio)
     }
   }
 

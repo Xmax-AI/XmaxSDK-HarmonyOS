@@ -5,7 +5,7 @@ const path = require('node:path');
 const { loadEts } = require('./ets-loader.cjs');
 const { createCameraKitFixture } = require('./camera-kit-fixture.cjs');
 
-function fixture(cameraOptions = {}) {
+function fixture(cameraOptions = {}, globals = {}) {
   const calls = [], frames = [], errors = [], notifications = [];
   const kit = createCameraKitFixture(calls, cameraOptions);
   const load = loadEts({
@@ -18,13 +18,13 @@ function fixture(cameraOptions = {}) {
     ImageController: { ImageController: class {} },
     InteractionController: { InteractionController: class {} },
     XmaxLogger: { XmaxLogger: { info() {}, debug() {}, error() {} } }
-  });
+  }, globals);
   const { MediaController } = load('media/MediaController.ets');
   const { MediaService } = load('service/media/MediaService.ets');
   const { RealtimeModels } = load('service/realtime/RealtimeModel.ets');
   const { RealtimeVideoFormat: Format } = load('service/realtime/RealtimeVideoFormat.ets');
   const { VideoRenderRegistry: Registry } = load('rendering/video/VideoRenderRegistry.ets');
-  let failEncoding;
+  let failEncoding, acceptFrame = true;
   const rtc = {
     async initialize() { calls.push(['initialize']); }, async destroy() { calls.push(['destroy']); },
     useExternalVideoSource() {}, configureLocalVideoMirror() {}, renderLibraryName: () => 'rtc',
@@ -36,12 +36,29 @@ function fixture(cameraOptions = {}) {
       if (failEncoding) { const error = failEncoding; failEncoding = null; throw error; }
       calls.push(['encode', format]);
     },
-    pushLocalVideoFrame(frame) { frames.push(frame); }
+    pushLocalVideoFrame(frame) {
+      if (acceptFrame) frames.push(frame);
+      return acceptFrame;
+    }
   }, error => errors.push(error), new MediaService(model), format => notifications.push(format));
   return { media, kit, calls, frames, errors, notifications, Format, Registry, model,
     failEncoding(error) { failEncoding = error; },
+    acceptFrames(accepted) { acceptFrame = accepted; },
     create: () => media.createLocalCameraStream(new Format(1080, 1920, 24, 1500, 6000, 'MaintainQuality'), 'front', true)
   };
+}
+
+function cameraClock() {
+  const timers = new Map();
+  let timerId = 0;
+  return { timers, globals: {
+    setTimeout(callback, delay) {
+      const id = ++timerId;
+      timers.set(id, { callback, delay });
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); }
+  } };
 }
 
 test('camera format changes preserve capture, microphone configuration, track, and bound views for all five ratios', async () => {
@@ -50,9 +67,12 @@ test('camera format changes preserve capture, microphone configuration, track, a
     () => observed.push(track.videoFormat));
   const captureCalls = f.calls.filter(call => call[0].startsWith('camera-'));
   try {
-    for (const size of f.model.resolutionBuckets) {
+    const sizes = f.model.resolutionBuckets;
+    for (const size of [...sizes.slice(1), sizes[0]]) {
       const format = track.videoFormat.resized(size.width, size.height);
-      await f.media.updateCameraFormat(format);
+      const update = f.media.updateCameraFormat(format);
+      f.kit.emit({});
+      await update;
       assert.equal(f.media.currentTrack, track);
       assert.deepEqual(track.videoFormat, format);
       assert.deepEqual(observed.at(-1), format);
@@ -67,17 +87,40 @@ test('camera format changes preserve capture, microphone configuration, track, a
   } finally { await f.media.stopLocalCameraStream(); }
 });
 
-test('old-size queued camera frames are dropped after a ratio change without reverting track metadata', async () => {
-  const f = fixture(), local = await f.create();
+test('camera format update completes after a new-size frame enters the local preview path', async () => {
+  const f = fixture(), local = await f.create(), original = local.videoTrack.videoFormat;
   try {
-    await f.media.updateCameraFormat(local.videoTrack.videoFormat.resized(1920, 1080));
-    f.kit.emit({ format: { width: 1080, height: 1920 } });
+    const target = original.resized(1920, 1080);
+    let completed = false;
+    const update = f.media.updateCameraFormat(target).then(() => { completed = true; });
+    f.kit.emit({ format: original });
+    f.acceptFrames(false);
+    f.kit.emit({});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(completed, false);
     assert.equal(f.frames.length, 0);
-    assert.equal(local.videoTrack.videoFormat.width, 1920);
-    f.kit.emit({ format: { width: 1920, height: 1080 } });
+    assert.equal(local.videoTrack.videoFormat, original);
+    assert.deepEqual(f.notifications, []);
+    f.acceptFrames(true);
+    f.kit.emit({});
+    await update;
     assert.equal(f.frames.length, 1);
-    assert.equal(f.frames[0].format.width, 1920);
+    assert.deepEqual(f.frames[0].format, target);
+    assert.equal(local.videoTrack.videoFormat, f.frames[0].format);
+    assert.deepEqual(f.notifications, [target]);
     assert.deepEqual(f.errors, []);
+  } finally { await f.media.stopLocalCameraStream(); }
+});
+
+test('updating to the active camera format leaves capture and encoding untouched', async () => {
+  const { timers, globals } = cameraClock();
+  const f = fixture({}, globals), local = await f.create(), original = local.videoTrack.videoFormat;
+  try {
+    const before = f.calls.length;
+    await f.media.updateCameraFormat(original.resized(original.width, original.height));
+    assert.equal(timers.size, 0);
+    assert.equal(f.calls.length, before);
+    assert.equal(local.videoTrack.videoFormat, original);
   } finally { await f.media.stopLocalCameraStream(); }
 });
 
@@ -109,18 +152,74 @@ test('failed camera encoding updates restore output and retain the previous prev
     assert.equal(f.frames.length, 1);
     assert.equal(f.calls.some(call => ['destroy', 'unbind'].includes(call[0])), false);
     assert.deepEqual(f.errors, []);
-    await f.media.updateCameraFormat(original.resized(1408, 1408));
+    const update = f.media.updateCameraFormat(original.resized(1408, 1408));
+    f.kit.emit({});
+    await update;
     assert.equal(local.videoTrack.videoFormat.width, 1408);
   } finally { await f.media.stopLocalCameraStream(); }
+});
+
+test('first-frame timeout restores the original camera output and encoder and allows a retry', async () => {
+  const { timers, globals } = cameraClock();
+  const f = fixture({}, globals), local = await f.create(), original = local.videoTrack.videoFormat;
+  try {
+    const target = original.resized(1408, 1408);
+    const failure = assert.rejects(f.media.updateCameraFormat(target, true), {
+      code: 'MEDIA_ERROR', message: /first camera frame/
+    });
+    const [timer] = timers.values();
+    assert.equal(timer.delay, 5000);
+    timer.callback();
+    f.kit.emit({});
+    await failure;
+    assert.equal(timers.size, 0);
+    assert.equal(local.videoTrack.videoFormat, original);
+    assert.equal(f.kit.outputs[0].currentVideoFormat, original);
+    assert.equal(f.kit.outputs[0].fixedFraming, false);
+    assert.deepEqual(f.calls.filter(call => call[0] === 'encode').at(-1), ['encode', original]);
+    assert.deepEqual(f.frames, []);
+    f.kit.emit({});
+    assert.equal(f.frames[0].format, original);
+
+    const retry = f.media.updateCameraFormat(target, true);
+    f.kit.emit({});
+    await retry;
+    assert.deepEqual(local.videoTrack.videoFormat, target);
+    assert.equal(f.kit.outputs[0].fixedFraming, true);
+    assert.equal(timers.size, 0);
+  } finally { await f.media.stopLocalCameraStream(); }
+});
+
+test('closing local media cancels a pending camera format update and discards late frames', async () => {
+  const { timers, globals } = cameraClock();
+  const f = fixture({}, globals), local = await f.create(), original = local.videoTrack.videoFormat;
+  const target = original.resized(1408, 1408);
+  const cancelled = assert.rejects(f.media.updateCameraFormat(target), { code: 'CANCELLED' });
+  assert.equal(timers.size, 1);
+  f.media.prepareForClose();
+  const stop = f.media.stopLocalStream();
+  f.kit.emit({});
+  await cancelled;
+  await stop;
+  assert.equal(timers.size, 0);
+  assert.equal(local.videoTrack.videoFormat, original);
+  assert.deepEqual(f.kit.outputs[0].currentVideoFormat, target);
+  assert.deepEqual(f.frames, []);
 });
 
 test('camera format updates preserve bitrate-only changes and the chosen ratio across lens switches', async () => {
   const f = fixture(), local = await f.create();
   try {
     const format = new f.Format(1920, 1080, 24, 100, 5000, 'MaintainFramerate');
-    await f.media.updateCameraFormat(format);
+    const update = f.media.updateCameraFormat(format);
+    f.kit.emit({});
+    await update;
     const encoding = new f.Format(1920, 1080, 24, 200, 7000, 'MaintainQuality');
-    await f.media.updateCameraFormat(encoding);
+    const reencode = f.media.updateCameraFormat(encoding);
+    assert.deepEqual(local.videoTrack.videoFormat, format);
+    assert.deepEqual(f.kit.outputs[0].currentVideoFormat, encoding);
+    f.kit.emit({});
+    await reencode;
     assert.deepEqual(local.videoTrack.videoFormat, encoding);
     const switched = await f.media.switchCamera();
     assert.equal(switched.videoTrack, local.videoTrack);
@@ -182,16 +281,18 @@ test('invalid ratios never reach CameraKit and a rejected zoom leaves the stream
   } finally { await f.media.stopLocalCameraStream(); }
 });
 
-test('XLab ratio controls use model formats and are disabled during format or camera switching', () => {
+test('XLab ratio controls pass SDK ratios and are disabled during format or camera switching', () => {
   const root = path.resolve(__dirname, '../examples/XLab/entry/src/main');
   const button = fs.readFileSync(path.join(root,
     'ets/modules/xlrealtime/mvvm/view/RealtimeCameraFormatButton.ets'), 'utf8');
   const page = fs.readFileSync(path.join(root, 'ets/modules/xlrealtime/RealtimePage.ets'), 'utf8');
-  assert.match(button, /ForEach\(this\.state\.supportedCameraFormats/);
+  assert.match(button, /ForEach\(this\.state\.supportedCameraRatios/);
+  assert.match(button, /\.selected\(this\.state\.currentCameraRatio === ratio\)/);
   assert.match(button, /\.enabled\(this\.state\.canUpdateCameraFormat && !this\.isCameraSwitching\)/);
   assert.match(page, /\.enabled\(!this\.isCameraSwitchTransitionActive && !this\.state\.isCameraFormatUpdating\)/);
   assert.match(page, /\.enabled\(!this\.state\.isCameraFormatUpdating\)/);
-  assert.match(page, /supportedCameraFormats\.length > 1/);
+  assert.match(page, /supportedCameraRatios\.length > 1/);
+  assert.match(page, /this\.viewModel\.updateCameraRatio\(ratio\)/);
   for (const locale of ['base', 'zh_Hans']) {
     const strings = JSON.parse(fs.readFileSync(path.join(root, 'resources', locale, 'element/string.json'))).string;
     assert.equal(strings.filter(value => value.name === 'camera_format').length, 1);
