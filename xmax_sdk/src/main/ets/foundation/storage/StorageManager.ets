@@ -10,7 +10,6 @@
 
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { http } from '@kit.NetworkKit';
 import {
   CosError,
   CosServiceError,
@@ -32,6 +31,7 @@ import { DownloadedFile } from './DownloadedFile';
 import { StorageManaging } from './StorageManaging';
 import { StorageConfiguration } from './StorageConfiguration';
 import { StorageProgressListener } from './StorageProgressListener';
+import { downloadFile } from './StorageDownload';
 import { StoredFile } from './StoredFile';
 
 /** The normalized result of a third-party upload task. */
@@ -204,60 +204,7 @@ export class StorageManager implements StorageManaging {
     destinationPath: string,
     progress?: StorageProgressListener
   ): Promise<DownloadedFile> {
-    const request = http.createHttp();
-
-    try {
-      const response: http.HttpResponse = await request.request(
-        remoteUrl,
-        {
-          method: http.RequestMethod.GET,
-          expectDataType: http.HttpDataType.ARRAY_BUFFER
-        }
-      );
-      if (response.responseCode < 200 || response.responseCode >= 300 ||
-        !(response.result instanceof ArrayBuffer)) {
-        throw new XmaxError(
-          XmaxErrorCode.DOWNLOAD_ERROR,
-          `Storage download failed with HTTP ${response.responseCode}`
-        );
-      }
-
-      const data: ArrayBuffer = response.result;
-      const file = fileIo.openSync(
-        destinationPath,
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC
-      );
-
-      try {
-        fileIo.writeSync(
-          file.fd,
-          data
-        );
-      } finally {
-        fileIo.closeSync(file);
-      }
-
-      progress?.(
-        data.byteLength,
-        data.byteLength
-      );
-
-      return new DownloadedFile(
-        destinationPath,
-        data.byteLength
-      );
-    } catch (error) {
-      if (error instanceof XmaxError) {
-        throw error;
-      }
-
-      throw new XmaxError(
-        XmaxErrorCode.DOWNLOAD_ERROR,
-        this.errorMessage(error)
-      );
-    } finally {
-      request.destroy();
-    }
+    return downloadFile(remoteUrl, destinationPath, progress);
   }
 
   /**

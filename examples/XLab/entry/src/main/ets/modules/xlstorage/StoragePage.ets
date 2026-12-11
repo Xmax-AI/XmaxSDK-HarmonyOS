@@ -297,15 +297,13 @@ struct StoragePage {
       };
       const storageManager: XmaxStorageManaging = client.createStorageManager();
       const uploaded: XmaxUploadedFile = this.selectedMediaKind === StorageMediaKind.IMAGE ?
-        withSafetyCheck ? await storageManager.uploadImageFileWithSafetyCheck(
+        await storageManager.uploadImage(
           this.selectedFilePath,
           undefined,
+          withSafetyCheck,
+          true,
           progress
-        ) : await storageManager.uploadImageFile(
-          this.selectedFilePath,
-          undefined,
-          progress
-        ) : await storageManager.uploadVideoFile(this.selectedFilePath, undefined, progress);
+        ) : await storageManager.uploadVideo(this.selectedFilePath, undefined, progress);
 
       this.uploadProgress = 1;
       this.uploadedUrl = uploaded.url;

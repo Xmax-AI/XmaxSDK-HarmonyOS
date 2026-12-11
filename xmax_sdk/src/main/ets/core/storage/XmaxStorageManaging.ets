@@ -8,89 +8,61 @@
 //  Copyright (c) 2026 XMAX.AI PTE. LTD.
 //
 
-import {
-  XmaxDownloadedFile,
-  XmaxStorageProgressListener,
-  XmaxUploadedFile
-} from './XmaxStorageModel';
+import { url } from '@kit.ArkTS';
+import { fileIo, fileUri } from '@kit.CoreFileKit';
+import { XmaxDownloadedFile, XmaxStorageProgressListener, XmaxUploadedFile } from './XmaxStorageModel';
 
-/** An interface for uploading and downloading media files. */
+/**
+ * Transfers media files. Image uploads default to JPEG quality 90 with EXIF orientation applied,
+ * transparency composited onto white, and a pixel area limit of 1080 × 1920.
+ */
 export interface XmaxStorageManaging {
 
   /**
-   * Uploads encoded image data.
+   * Uploads encoded image bytes.
    *
-   * @param data The image data.
-   * @param fileName The filename.
-   * @param contentType The content MIME type.
-   * @param progress The transfer progress handler.
-   *
-   * @returns The uploaded file information.
+   * @param data The encoded image bytes.
+   * @param fileName The file name, including its extension.
+   * @param contentType The image MIME type.
+   * @param safetyCheck Whether to check the uploaded image. Defaults to false.
+   * @param compression Whether to resize and encode as JPEG. Defaults to true.
+   * @param progress The optional transfer progress handler.
    */
   uploadImage(
     data: ArrayBuffer,
     fileName: string,
     contentType: string,
+    safetyCheck?: boolean,
+    compression?: boolean,
     progress?: XmaxStorageProgressListener
   ): Promise<XmaxUploadedFile>;
 
-  /**
-   * Uploads a local image file.
-   *
-   * @param filePath The local file path.
-   * @param contentType The content MIME type.
-   * @param progress The transfer progress handler.
-   *
-   * @returns The uploaded file information.
-   */
-  uploadImageFile(
-    filePath: string,
-    contentType?: string,
-    progress?: XmaxStorageProgressListener
-  ): Promise<XmaxUploadedFile>;
-
-  /**
-   * Uploads encoded image data and checks its content.
-   *
-   * @param data The image data.
-   * @param fileName The filename.
-   * @param contentType The content MIME type.
-   * @param progress The transfer progress handler.
-   *
-   * @returns The uploaded file information.
-   */
-  uploadImageWithSafetyCheck(
+  /** Uploads encoded image bytes with default image preparation and a progress handler. */
+  uploadImage(
     data: ArrayBuffer,
     fileName: string,
     contentType: string,
-    progress?: XmaxStorageProgressListener
+    progress: XmaxStorageProgressListener
   ): Promise<XmaxUploadedFile>;
 
   /**
-   * Uploads a local image file and checks its content.
+   * Uploads a local image.
    *
-   * @param filePath The local file path.
-   * @param contentType The content MIME type.
-   * @param progress The transfer progress handler.
-   *
-   * @returns The uploaded file information.
+   * @param file The file, file URI, or local path to read.
+   * @param contentType The image MIME type. Defaults to the type inferred from the filename.
+   * @param safetyCheck Whether to check the uploaded image. Defaults to false.
+   * @param compression Whether to resize and encode as JPEG. Defaults to true.
+   * @param progress The optional transfer progress handler.
    */
-  uploadImageFileWithSafetyCheck(
-    filePath: string,
+  uploadImage(
+    file: string | fileUri.FileUri | fileIo.File,
     contentType?: string,
+    safetyCheck?: boolean,
+    compression?: boolean,
     progress?: XmaxStorageProgressListener
   ): Promise<XmaxUploadedFile>;
 
-  /**
-   * Uploads encoded video data.
-   *
-   * @param data The video data.
-   * @param fileName The filename.
-   * @param contentType The content MIME type.
-   * @param progress The transfer progress handler.
-   *
-   * @returns The uploaded file information.
-   */
+  /** Uploads encoded video bytes with the given filename and MIME type. */
   uploadVideo(
     data: ArrayBuffer,
     fileName: string,
@@ -98,48 +70,29 @@ export interface XmaxStorageManaging {
     progress?: XmaxStorageProgressListener
   ): Promise<XmaxUploadedFile>;
 
-  /**
-   * Uploads a local video file.
-   *
-   * @param filePath The local file path.
-   * @param contentType The content MIME type.
-   * @param progress The transfer progress handler.
-   *
-   * @returns The uploaded file information.
-   */
-  uploadVideoFile(
-    filePath: string,
+  /** Uploads a local video, inferring its MIME type from the filename when omitted. */
+  uploadVideo(
+    file: string | fileUri.FileUri | fileIo.File,
     contentType?: string,
     progress?: XmaxStorageProgressListener
   ): Promise<XmaxUploadedFile>;
 
   /**
-   * Downloads an image to a local file.
+   * Downloads an image from an HTTP or HTTPS URL.
    *
-   * @param remoteUrl The remote file URL.
-   * @param destinationPath The destination file path.
-   * @param progress The transfer progress handler.
-   *
-   * @returns The downloaded file information.
+   * The destination is replaced after the transfer completes. Progress reports transferred
+   * bytes and the total when known.
    */
   downloadImage(
-    remoteUrl: string,
-    destinationPath: string,
+    remoteUrl: string | url.URL,
+    destination: string | fileUri.FileUri | fileIo.File,
     progress?: XmaxStorageProgressListener
   ): Promise<XmaxDownloadedFile>;
 
-  /**
-   * Downloads a video to a local file.
-   *
-   * @param remoteUrl The remote file URL.
-   * @param destinationPath The destination file path.
-   * @param progress The transfer progress handler.
-   *
-   * @returns The downloaded file information.
-   */
+  /** Downloads a video with the same file replacement and progress contract as downloadImage. */
   downloadVideo(
-    remoteUrl: string,
-    destinationPath: string,
+    remoteUrl: string | url.URL,
+    destination: string | fileUri.FileUri | fileIo.File,
     progress?: XmaxStorageProgressListener
   ): Promise<XmaxDownloadedFile>;
 }

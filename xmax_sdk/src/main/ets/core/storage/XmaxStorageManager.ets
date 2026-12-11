@@ -9,6 +9,9 @@
 //
 
 import { common } from '@kit.AbilityKit';
+import { url } from '@kit.ArkTS';
+import { fileIo, fileUri } from '@kit.CoreFileKit';
+import { XmaxError, XmaxErrorCode } from '../../foundation/errors/XmaxError';
 import { DownloadedFile } from '../../foundation/storage/DownloadedFile';
 import { StorageManager } from '../../foundation/storage/StorageManager';
 import { StorageProgressListener } from '../../foundation/storage/StorageProgressListener';
@@ -49,181 +52,144 @@ export class XmaxStorageManager implements XmaxStorageManaging {
     );
   }
 
-  /**
-   * Uploads encoded image data.
-   *
-   * @param data The encoded image bytes.
-   * @param fileName The filename.
-   * @param contentType The image MIME type.
-   * @param progress The optional transfer progress handler.
-   *
-   * @returns The public uploaded file information.
-   */
+  /** Uploads encoded image bytes. */
+  uploadImage(
+    data: ArrayBuffer,
+    fileName: string,
+    contentType: string,
+    safetyCheck?: boolean,
+    compression?: boolean,
+    progress?: XmaxStorageProgressListener
+  ): Promise<XmaxUploadedFile>;
+
+  /** Uploads encoded image bytes using default settings and a progress handler. */
+  uploadImage(
+    data: ArrayBuffer,
+    fileName: string,
+    contentType: string,
+    progress: XmaxStorageProgressListener
+  ): Promise<XmaxUploadedFile>;
+
+  /** Uploads a local image. */
+  uploadImage(
+    file: string | fileUri.FileUri | fileIo.File,
+    contentType?: string,
+    safetyCheck?: boolean,
+    compression?: boolean,
+    progress?: XmaxStorageProgressListener
+  ): Promise<XmaxUploadedFile>;
+
   async uploadImage(
-    data: ArrayBuffer,
-    fileName: string,
-    contentType: string,
+    source: ArrayBuffer | string | fileUri.FileUri | fileIo.File,
+    fileNameOrContentType?: string,
+    contentTypeOrSafetyCheck?: string | boolean,
+    safetyCheckOrCompression?: boolean | XmaxStorageProgressListener,
+    compressionOrProgress?: boolean | XmaxStorageProgressListener,
     progress?: XmaxStorageProgressListener
   ): Promise<XmaxUploadedFile> {
+    if (source instanceof ArrayBuffer) {
+      const contentType: string | undefined =
+        typeof contentTypeOrSafetyCheck === 'string' ? contentTypeOrSafetyCheck : undefined;
+      const listener: XmaxStorageProgressListener | undefined =
+        typeof safetyCheckOrCompression === 'function' ? safetyCheckOrCompression : progress;
+      return this.toUploadedFile(await this.storageService.uploadImage(
+        source,
+        fileNameOrContentType,
+        contentType,
+        safetyCheckOrCompression === true,
+        compressionOrProgress !== false,
+        this.progressListener(listener)
+      ));
+    }
+
+    const listener: XmaxStorageProgressListener | undefined =
+      typeof compressionOrProgress === 'function' ? compressionOrProgress : undefined;
     return this.toUploadedFile(await this.storageService.uploadImage(
-      data,
-      fileName,
-      contentType,
-      this.progressListener(progress)
+      this.localPath(source),
+      undefined,
+      fileNameOrContentType,
+      contentTypeOrSafetyCheck === true,
+      safetyCheckOrCompression !== false,
+      this.progressListener(listener)
     ));
   }
 
-  /**
-   * Uploads a local image file.
-   *
-   * @param filePath The local image file path.
-   * @param contentType The image MIME type; inferred by the service if omitted.
-   * @param progress The optional transfer progress handler.
-   *
-   * @returns The public uploaded file information.
-   */
-  async uploadImageFile(
-    filePath: string,
-    contentType?: string,
-    progress?: XmaxStorageProgressListener
-  ): Promise<XmaxUploadedFile> {
-    return this.toUploadedFile(await this.storageService.uploadImageFile(
-      filePath,
-      contentType,
-      this.progressListener(progress)
-    ));
-  }
-
-  /**
-   * Uploads encoded image data and checks its content.
-   *
-   * @param data The encoded image bytes.
-   * @param fileName The filename.
-   * @param contentType The image MIME type.
-   * @param progress The optional transfer progress handler.
-   *
-   * @returns The uploaded file information after a successful content check.
-   */
-  async uploadImageWithSafetyCheck(
+  /** Uploads encoded video bytes. */
+  uploadVideo(
     data: ArrayBuffer,
     fileName: string,
     contentType: string,
     progress?: XmaxStorageProgressListener
-  ): Promise<XmaxUploadedFile> {
-    return this.toUploadedFile(await this.storageService.uploadImageWithSafetyCheck(
-      data,
-      fileName,
-      contentType,
-      this.progressListener(progress)
-    ));
-  }
+  ): Promise<XmaxUploadedFile>;
 
-  /**
-   * Uploads a local image file and checks its content.
-   *
-   * @param filePath The local image file path.
-   * @param contentType The image MIME type; inferred by the service if omitted.
-   * @param progress The optional transfer progress handler.
-   *
-   * @returns The uploaded file information after a successful content check.
-   */
-  async uploadImageFileWithSafetyCheck(
-    filePath: string,
+  /** Uploads a local video. */
+  uploadVideo(
+    file: string | fileUri.FileUri | fileIo.File,
     contentType?: string,
     progress?: XmaxStorageProgressListener
-  ): Promise<XmaxUploadedFile> {
-    return this.toUploadedFile(await this.storageService.uploadImageFileWithSafetyCheck(
-      filePath,
-      contentType,
-      this.progressListener(progress)
-    ));
-  }
+  ): Promise<XmaxUploadedFile>;
 
-  /**
-   * Uploads encoded video data.
-   *
-   * @param data The encoded video bytes.
-   * @param fileName The filename.
-   * @param contentType The video MIME type.
-   * @param progress The optional transfer progress handler.
-   *
-   * @returns The public uploaded file information.
-   */
   async uploadVideo(
-    data: ArrayBuffer,
-    fileName: string,
-    contentType: string,
+    source: ArrayBuffer | string | fileUri.FileUri | fileIo.File,
+    fileNameOrContentType?: string,
+    contentTypeOrProgress?: string | XmaxStorageProgressListener,
     progress?: XmaxStorageProgressListener
   ): Promise<XmaxUploadedFile> {
+    if (source instanceof ArrayBuffer) {
+      const contentType: string | undefined =
+        typeof contentTypeOrProgress === 'string' ? contentTypeOrProgress : undefined;
+      return this.toUploadedFile(await this.storageService.uploadVideo(
+        source,
+        fileNameOrContentType,
+        contentType,
+        this.progressListener(progress)
+      ));
+    }
+
+    const listener: XmaxStorageProgressListener | undefined =
+      typeof contentTypeOrProgress === 'function' ? contentTypeOrProgress : undefined;
     return this.toUploadedFile(await this.storageService.uploadVideo(
-      data,
-      fileName,
-      contentType,
-      this.progressListener(progress)
+      this.localPath(source),
+      undefined,
+      fileNameOrContentType,
+      this.progressListener(listener)
     ));
   }
 
-  /**
-   * Uploads a local video file.
-   *
-   * @param filePath The local video file path.
-   * @param contentType The video MIME type; inferred by the service if omitted.
-   * @param progress The optional transfer progress handler.
-   *
-   * @returns The public uploaded file information.
-   */
-  async uploadVideoFile(
-    filePath: string,
-    contentType?: string,
-    progress?: XmaxStorageProgressListener
-  ): Promise<XmaxUploadedFile> {
-    return this.toUploadedFile(await this.storageService.uploadVideoFile(
-      filePath,
-      contentType,
-      this.progressListener(progress)
-    ));
-  }
-
-  /**
-   * Downloads a remote image to a local path.
-   *
-   * @param remoteUrl The remote image URL.
-   * @param destinationPath The destination file path.
-   * @param progress The optional transfer progress handler.
-   *
-   * @returns The public downloaded file information.
-   */
+  /** Downloads a remote image and replaces the destination after completion. */
   async downloadImage(
-    remoteUrl: string,
-    destinationPath: string,
+    remoteUrl: string | url.URL,
+    destination: string | fileUri.FileUri | fileIo.File,
     progress?: XmaxStorageProgressListener
   ): Promise<XmaxDownloadedFile> {
     return this.toDownloadedFile(await this.storageService.downloadImage(
-      remoteUrl,
-      destinationPath,
+      typeof remoteUrl === 'string' ? remoteUrl : remoteUrl.href,
+      this.localPath(destination),
       this.progressListener(progress)
     ));
   }
 
-  /**
-   * Downloads a remote video to a local path.
-   *
-   * @param remoteUrl The remote video URL.
-   * @param destinationPath The destination file path.
-   * @param progress The optional transfer progress handler.
-   *
-   * @returns The public downloaded file information.
-   */
+  /** Downloads a remote video and replaces the destination after completion. */
   async downloadVideo(
-    remoteUrl: string,
-    destinationPath: string,
+    remoteUrl: string | url.URL,
+    destination: string | fileUri.FileUri | fileIo.File,
     progress?: XmaxStorageProgressListener
   ): Promise<XmaxDownloadedFile> {
     return this.toDownloadedFile(await this.storageService.downloadVideo(
-      remoteUrl,
-      destinationPath,
+      typeof remoteUrl === 'string' ? remoteUrl : remoteUrl.href,
+      this.localPath(destination),
       this.progressListener(progress)
     ));
+  }
+
+  /** Resolves a local file reference without transferring ownership of a caller's descriptor. */
+  private localPath(file: string | fileUri.FileUri | fileIo.File): string {
+    try {
+      const path: string = typeof file === 'string' ? file : file.path;
+      return path.startsWith('file://') ? new fileUri.FileUri(path).path : path;
+    } catch (_) {
+      throw new XmaxError(XmaxErrorCode.INVALID_CONFIGURATION, 'Expected a local file path or URI');
+    }
   }
 
   /**

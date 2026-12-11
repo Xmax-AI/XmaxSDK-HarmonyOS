@@ -20,6 +20,7 @@ import {
   XmaxErrorCode
 } from '../../foundation/errors/XmaxError';
 import { XmaxLogger } from '../../foundation/logging/XmaxLogger';
+import { ImageUploadEncoder } from '../../foundation/media/image/ImageUploadEncoder';
 import { DownloadedFile } from '../../foundation/storage/DownloadedFile';
 import { StorageManaging } from '../../foundation/storage/StorageManaging';
 import { StorageConfiguration } from '../../foundation/storage/StorageConfiguration';
@@ -82,153 +83,48 @@ export class StorageService implements StorageServicing {
     this.storageManager = storageManager;
   }
 
-  /**
-   * Uploads encoded image bytes.
-   *
-   * @param data The encoded image bytes.
-   * @param fileName The filename.
-   * @param contentType The image MIME type.
-   * @param progress The upload progress handler.
-   *
-   * @returns The uploaded file information.
-   */
+  /** Resolves the image filename and applies the requested upload preparation. */
   async uploadImage(
-    data: ArrayBuffer,
-    fileName: string,
-    contentType: string,
+    source: ArrayBuffer | string,
+    fileName: string | undefined,
+    contentType: string | undefined,
+    checksSafety: boolean,
+    compression: boolean,
     progress?: StorageProgressListener
   ): Promise<StoredFile> {
+    const name: string = fileName ?? (typeof source === 'string' ? this.lastPathComponent(source) : '');
     return this.upload(
-      data,
-      fileName,
-      contentType,
+      source,
+      name,
+      contentType ?? (typeof source === 'string' ? this.inferImageContentType(name) : ''),
       StorageMediaType.IMAGE,
-      false,
-      progress
+      checksSafety,
+      progress,
+      compression
     );
   }
 
   /**
-   * Uploads a local image file.
+   * Uploads video bytes or a local file.
    *
-   * @param filePath The local image file path.
-   * @param contentType The image MIME type, inferred from the extension if omitted.
-   * @param progress The upload progress handler.
-   *
-   * @returns The uploaded file information.
-   */
-  async uploadImageFile(
-    filePath: string,
-    contentType?: string,
-    progress?: StorageProgressListener
-  ): Promise<StoredFile> {
-    const fileName: string = this.lastPathComponent(filePath);
-    return this.upload(
-      filePath,
-      fileName,
-      contentType ?? this.inferImageContentType(fileName),
-      StorageMediaType.IMAGE,
-      false,
-      progress
-    );
-  }
-
-  /**
-   * Uploads encoded image bytes and checks their content.
-   *
-   * @param data The encoded image bytes.
-   * @param fileName The filename.
-   * @param contentType The image MIME type.
-   * @param progress The upload progress handler.
-   *
-   * @returns The uploaded file after a successful safety check.
-   */
-  async uploadImageWithSafetyCheck(
-    data: ArrayBuffer,
-    fileName: string,
-    contentType: string,
-    progress?: StorageProgressListener
-  ): Promise<StoredFile> {
-    return this.upload(
-      data,
-      fileName,
-      contentType,
-      StorageMediaType.IMAGE,
-      true,
-      progress
-    );
-  }
-
-  /**
-   * Uploads a local image file and checks its content.
-   *
-   * @param filePath The local image file path.
-   * @param contentType The image MIME type, inferred from the extension if omitted.
-   * @param progress The upload progress handler.
-   *
-   * @returns The uploaded file after a successful safety check.
-   */
-  async uploadImageFileWithSafetyCheck(
-    filePath: string,
-    contentType?: string,
-    progress?: StorageProgressListener
-  ): Promise<StoredFile> {
-    const fileName: string = this.lastPathComponent(filePath);
-    return this.upload(
-      filePath,
-      fileName,
-      contentType ?? this.inferImageContentType(fileName),
-      StorageMediaType.IMAGE,
-      true,
-      progress
-    );
-  }
-
-  /**
-   * Uploads encoded video bytes.
-   *
-   * @param data The encoded video bytes.
-   * @param fileName The filename.
-   * @param contentType The video MIME type.
+   * @param source The encoded video bytes or readable path.
+   * @param fileName The filename for in-memory data.
+   * @param contentType The video MIME type, inferred for local files when omitted.
    * @param progress The upload progress handler.
    *
    * @returns The uploaded file information.
    */
   async uploadVideo(
-    data: ArrayBuffer,
-    fileName: string,
-    contentType: string,
+    source: ArrayBuffer | string,
+    fileName: string | undefined,
+    contentType: string | undefined,
     progress?: StorageProgressListener
   ): Promise<StoredFile> {
+    const name: string = fileName ?? (typeof source === 'string' ? this.lastPathComponent(source) : '');
     return this.upload(
-      data,
-      fileName,
-      contentType,
-      StorageMediaType.VIDEO,
-      false,
-      progress
-    );
-  }
-
-  /**
-   * Uploads a local video file.
-   *
-   * @param filePath The local video file path.
-   * @param contentType The video MIME type, inferred from the extension if omitted.
-   * @param progress The upload progress handler.
-   *
-   * @returns The uploaded file information.
-   */
-  async uploadVideoFile(
-    filePath: string,
-    contentType?: string,
-    progress?: StorageProgressListener
-  ): Promise<StoredFile> {
-    const fileName: string = this.lastPathComponent(filePath);
-    return this.upload(
-      filePath,
-      fileName,
-      contentType ?? this.inferVideoContentType(fileName),
+      source,
+      name,
+      contentType ?? (typeof source === 'string' ? this.inferVideoContentType(name) : ''),
       StorageMediaType.VIDEO,
       false,
       progress
@@ -249,15 +145,7 @@ export class StorageService implements StorageServicing {
     destinationPath: string,
     progress?: StorageProgressListener
   ): Promise<DownloadedFile> {
-    this.validateDownload(
-      remoteUrl,
-      destinationPath
-    );
-    return this.storageManager.download(
-      remoteUrl,
-      destinationPath,
-      progress
-    );
+    return this.download(remoteUrl, destinationPath, progress);
   }
 
   /**
@@ -274,15 +162,18 @@ export class StorageService implements StorageServicing {
     destinationPath: string,
     progress?: StorageProgressListener
   ): Promise<DownloadedFile> {
-    this.validateDownload(
-      remoteUrl,
-      destinationPath
-    );
-    return this.storageManager.download(
-      remoteUrl,
-      destinationPath,
-      progress
-    );
+    return this.download(remoteUrl, destinationPath, progress);
+  }
+
+  /** Validates and downloads a remote media file. */
+  private download(
+    remoteUrl: string,
+    destinationPath: string,
+    progress?: StorageProgressListener
+  ): Promise<DownloadedFile> {
+    const normalizedUrl: string = remoteUrl.trim();
+    this.validateDownload(normalizedUrl, destinationPath);
+    return this.storageManager.download(normalizedUrl, destinationPath, progress);
   }
 
   /**
@@ -294,6 +185,7 @@ export class StorageService implements StorageServicing {
    * @param mediaType The file media type.
    * @param checksSafety Whether to check image content safety.
    * @param progress The upload progress handler.
+   * @param compressImage Whether to prepare a resized JPEG before transfer.
    *
    * @returns The uploaded file information.
    */
@@ -303,19 +195,29 @@ export class StorageService implements StorageServicing {
     contentType: string,
     mediaType: StorageMediaType,
     checksSafety: boolean,
-    progress?: StorageProgressListener
+    progress?: StorageProgressListener,
+    compressImage: boolean = false
   ): Promise<StoredFile> {
     const startedAt: number = Date.now();
     try {
-      const safeName: string = this.validateUpload(
+      let safeName: string = this.validateUpload(
         source,
         fileName,
         contentType,
         mediaType
       );
-      const byteCount: number = this.sourceByteCount(source);
+      let uploadSource: ArrayBuffer | string = source;
+      let uploadContentType: string = contentType.trim();
+      if (compressImage) {
+        uploadSource = await new ImageUploadEncoder().encode(source);
+        const extensionIndex: number = safeName.lastIndexOf('.');
+        safeName = (extensionIndex > 0 ? safeName.substring(0, extensionIndex) : safeName) + '.jpg';
+        uploadContentType = 'image/jpeg';
+      }
+
+      const byteCount: number = this.sourceByteCount(uploadSource);
       const resolution: string = await this.readResolution(
-        source,
+        uploadSource,
         mediaType
       );
 
@@ -336,9 +238,9 @@ export class StorageService implements StorageServicing {
       );
 
       const stored: StoredFile = await this.storageManager.upload(
-        source,
+        uploadSource,
         objectKey,
-        contentType.trim(),
+        uploadContentType,
         temporary.configuration,
         progress
       );
@@ -762,7 +664,7 @@ export class StorageService implements StorageServicing {
     remoteUrl: string,
     destinationPath: string
   ): void {
-    if (!this.isHttpUrl(remoteUrl.trim())) {
+    if (!this.isHttpUrl(remoteUrl)) {
       throw new XmaxError(
         XmaxErrorCode.INVALID_CONFIGURATION,
         'Invalid download URL'

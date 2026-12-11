@@ -14,7 +14,7 @@ export class XmaxStorageProgress {
   /** The number of transferred bytes. */
   readonly completedBytes: number;
 
-  /** The total number of bytes to transfer. */
+  /** The total number of bytes to transfer, or -1 if unknown. */
   readonly totalBytes: number;
 
   /** Creates file transfer progress. */

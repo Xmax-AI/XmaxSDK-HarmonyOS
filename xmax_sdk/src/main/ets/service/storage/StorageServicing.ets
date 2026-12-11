@@ -16,98 +16,40 @@ import { StoredFile } from '../../foundation/storage/StoredFile';
 export interface StorageServicing {
 
   /**
-   * Uploads encoded image data.
+   * Uploads image bytes or a local file with optional compression and content checking.
    *
-   * @param data The encoded image bytes.
-   * @param fileName The filename.
-   * @param contentType The content MIME type.
+   * @param source Encoded image bytes or a readable path.
+   * @param fileName The filename, inferred from a file path when omitted.
+   * @param contentType The content MIME type, inferred from the filename when omitted.
+   * @param checksSafety Whether to check the uploaded image for content safety.
+   * @param compression Whether to encode the image as JPEG before uploading.
    * @param progress The upload progress callback.
    *
    * @returns The uploaded file information.
    */
   uploadImage(
-    data: ArrayBuffer,
-    fileName: string,
-    contentType: string,
+    source: ArrayBuffer | string,
+    fileName: string | undefined,
+    contentType: string | undefined,
+    checksSafety: boolean,
+    compression: boolean,
     progress?: StorageProgressListener
   ): Promise<StoredFile>;
 
   /**
-   * Uploads a local image file.
+   * Uploads video bytes or a local file.
    *
-   * @param filePath The local file path.
-   * @param contentType The content MIME type.
-   * @param progress The upload progress callback.
-   *
-   * @returns The uploaded file information.
-   */
-  uploadImageFile(
-    filePath: string,
-    contentType?: string,
-    progress?: StorageProgressListener
-  ): Promise<StoredFile>;
-
-  /**
-   * Uploads encoded image data and checks its content.
-   *
-   * @param data The encoded image bytes.
-   * @param fileName The filename.
-   * @param contentType The content MIME type.
-   * @param progress The upload progress callback.
-   *
-   * @returns The uploaded file after a successful safety check.
-   */
-  uploadImageWithSafetyCheck(
-    data: ArrayBuffer,
-    fileName: string,
-    contentType: string,
-    progress?: StorageProgressListener
-  ): Promise<StoredFile>;
-
-  /**
-   * Uploads a local image file and checks its content.
-   *
-   * @param filePath The local file path.
-   * @param contentType The content MIME type.
-   * @param progress The upload progress callback.
-   *
-   * @returns The uploaded file after a successful safety check.
-   */
-  uploadImageFileWithSafetyCheck(
-    filePath: string,
-    contentType?: string,
-    progress?: StorageProgressListener
-  ): Promise<StoredFile>;
-
-  /**
-   * Uploads encoded video data.
-   *
-   * @param data The encoded video bytes.
-   * @param fileName The filename.
-   * @param contentType The content MIME type.
+   * @param source The encoded video bytes or readable path.
+   * @param fileName The filename for in-memory data.
+   * @param contentType The MIME type, inferred from the filename for local files when omitted.
    * @param progress The upload progress callback.
    *
    * @returns The uploaded file information.
    */
   uploadVideo(
-    data: ArrayBuffer,
-    fileName: string,
-    contentType: string,
-    progress?: StorageProgressListener
-  ): Promise<StoredFile>;
-
-  /**
-   * Uploads a local video file.
-   *
-   * @param filePath The local file path.
-   * @param contentType The content MIME type.
-   * @param progress The upload progress callback.
-   *
-   * @returns The uploaded file information.
-   */
-  uploadVideoFile(
-    filePath: string,
-    contentType?: string,
+    source: ArrayBuffer | string,
+    fileName: string | undefined,
+    contentType: string | undefined,
     progress?: StorageProgressListener
   ): Promise<StoredFile>;
 
