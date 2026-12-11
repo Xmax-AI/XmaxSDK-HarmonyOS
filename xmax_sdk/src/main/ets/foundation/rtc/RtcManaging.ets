@@ -101,10 +101,12 @@ export interface RtcManaging {
   /**
    * Applies local video mirroring.
    *
-   * @param position The camera position.
+   * @param position The camera position, when available.
+   * @param mirror The override for the camera's default mirror.
    */
   configureLocalVideoMirror(
-    position: CameraPosition
+    position: CameraPosition | undefined,
+    mirror?: boolean
   ): void;
 
   /**

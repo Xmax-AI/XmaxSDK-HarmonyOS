@@ -184,14 +184,16 @@ export class RtcVideoConverter {
   /**
    * Selects local mirroring for the camera position.
    *
-   * @param position The active camera position.
+   * @param position The active camera position, when available.
+   * @param mirror The override for the camera's default mirror.
    *
    * @returns The RTC mirror mode for the camera position.
    */
   static convertMirrorType(
-    position: CameraPosition
+    position: CameraPosition | undefined,
+    mirror?: boolean
   ): MirrorType {
-    return position === CameraPosition.FRONT ?
+    return (mirror ?? position === CameraPosition.FRONT) ?
       MirrorType.kMirrorTypeRenderAndEncoder : MirrorType.kMirrorTypeNone;
   }
 

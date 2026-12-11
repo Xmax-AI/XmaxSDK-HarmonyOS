@@ -18,13 +18,17 @@ import { XmaxError, XmaxErrorCode } from '../../foundation/errors/XmaxError';
 export class MediaService implements MediaServicing {
 
   /** The model defining media sizing and generation constraints. */
-  readonly model: ModelDefinition;
+  readonly model: RealtimeModel;
+
+  /** The local media limits and defaults for the selected model. */
+  private readonly modelDefinition: ModelDefinition;
 
   /** Creates a media service for a model. */
   constructor(
-    model: ModelDefinition = RealtimeModels.realtime(RealtimeModel.X2_0)
+    model: RealtimeModel = RealtimeModel.X2_0
   ) {
     this.model = model;
+    this.modelDefinition = RealtimeModels.realtime(model);
   }
 
   /** Validates camera buckets and resolves aligned local dimensions, upscaling external input if required. */
@@ -34,31 +38,31 @@ export class MediaService implements MediaServicing {
   ): ImageSize {
     this.validateSize(size);
 
-    const buckets: ImageSize[] = this.model.resolutionBuckets;
+    const buckets: ImageSize[] = this.modelDefinition.resolutionBuckets;
     if (source === RealtimeMediaSource.CAMERA && buckets.length > 0 &&
       !buckets.some((bucket: ImageSize): boolean => bucket.width === size.width && bucket.height === size.height)) {
       const supportedSizes: string = buckets.map((bucket: ImageSize): string =>
         `${bucket.width}×${bucket.height}`).join(', ');
       throw new XmaxError(
         XmaxErrorCode.INVALID_CONFIGURATION,
-        `Model ${this.model.name} does not support camera resolution ${size.width}×${size.height}. ` +
+        `Model ${this.model} does not support camera resolution ${size.width}×${size.height}. ` +
         `Supported resolutions: ${supportedSizes}`
       );
     }
 
     const pixels: number = size.width * size.height;
-    const scale: number = source === RealtimeMediaSource.EXTERNAL && pixels < this.model.minimumInputPixels ?
-      Math.sqrt(this.model.minimumInputPixels / pixels) : Math.min(1, Math.sqrt(this.model.maximumInputPixels / pixels));
+    const scale: number = source === RealtimeMediaSource.EXTERNAL && pixels < this.modelDefinition.minimumInputPixels ?
+      Math.sqrt(this.modelDefinition.minimumInputPixels / pixels) : Math.min(1, Math.sqrt(this.modelDefinition.maximumInputPixels / pixels));
     const resolved: ImageSize = this.alignedSize(
       size,
       scale
     );
     if (source === RealtimeMediaSource.EXTERNAL &&
-      resolved.width * resolved.height < this.model.minimumInputPixels) {
-      const minimumScale: number = Math.sqrt(this.model.minimumInputPixels / pixels);
+      resolved.width * resolved.height < this.modelDefinition.minimumInputPixels) {
+      const minimumScale: number = Math.sqrt(this.modelDefinition.minimumInputPixels / pixels);
       const width: number = Math.ceil(size.width * minimumScale / 4) * 4;
       const height: number = Math.ceil(size.height * minimumScale / 4) * 4;
-      if (width * height <= this.model.maximumInputPixels) {
+      if (width * height <= this.modelDefinition.maximumInputPixels) {
         return new ImageSize(width, height);
       }
       return this.boundedAlignedSize(size.width * minimumScale, size.height * minimumScale);
@@ -73,7 +77,7 @@ export class MediaService implements MediaServicing {
     this.validateSize(size);
 
     const aspect: number = size.width / size.height;
-    const buckets: ImageSize[] = this.model.resolutionBuckets;
+    const buckets: ImageSize[] = this.modelDefinition.resolutionBuckets;
     if (buckets.length > 0) {
       let best: ImageSize = buckets[0];
       let distance: number = Math.abs(Math.log(aspect / (best.width / best.height)));
@@ -104,15 +108,15 @@ export class MediaService implements MediaServicing {
     let rounding: (
       value: number
     ) => number = Math.round;
-    if (pixels < this.model.minimumInputPixels) {
-      scale = Math.sqrt(this.model.minimumInputPixels / pixels);
+    if (pixels < this.modelDefinition.minimumInputPixels) {
+      scale = Math.sqrt(this.modelDefinition.minimumInputPixels / pixels);
       rounding = Math.ceil;
-    } else if (pixels > this.model.maximumInputPixels) {
-      scale = Math.sqrt(this.model.maximumInputPixels / pixels);
+    } else if (pixels > this.modelDefinition.maximumInputPixels) {
+      scale = Math.sqrt(this.modelDefinition.maximumInputPixels / pixels);
       rounding = Math.floor;
     }
 
-    const alignment: number = this.model.inputSizeAlignment;
+    const alignment: number = this.modelDefinition.inputSizeAlignment;
     const width: number = Math.max(
       rounding(sourceWidth * scale / alignment) * alignment,
       alignment
@@ -123,7 +127,7 @@ export class MediaService implements MediaServicing {
     );
 
     const alignedPixels: number = width * height;
-    if (alignedPixels >= this.model.minimumInputPixels && alignedPixels <= this.model.maximumInputPixels) {
+    if (alignedPixels >= this.modelDefinition.minimumInputPixels && alignedPixels <= this.modelDefinition.maximumInputPixels) {
       return new ImageSize(
         width,
         height
@@ -136,11 +140,10 @@ export class MediaService implements MediaServicing {
     );
   }
 
-  /** Resolves aligned return dimensions within size and optional interpolation limits. */
+  /** Resolves aligned return dimensions within the downlink bounds. */
   resolveTargetSize(
     size: ImageSize,
-    maximumSize: ImageSize,
-    frameInterpolationEnabled: boolean = false
+    maximumSize: ImageSize
   ): ImageSize {
     this.validateSize(size);
     if (!Number.isFinite(maximumSize.width) || !Number.isFinite(maximumSize.height) ||
@@ -151,12 +154,7 @@ export class MediaService implements MediaServicing {
       );
     }
 
-    let scale: number = Math.min(1, maximumSize.width / size.width, maximumSize.height / size.height);
-    const pixels: number = size.width * scale * size.height * scale;
-    if (frameInterpolationEnabled && pixels > 900000) {
-      scale *= Math.sqrt(900000 / pixels);
-    }
-
+    const scale: number = Math.min(1, maximumSize.width / size.width, maximumSize.height / size.height);
     return this.alignedSize(
       size,
       scale
@@ -237,10 +235,10 @@ export class MediaService implements MediaServicing {
     width: number,
     height: number
   ): ImageSize {
-    const alignment: number = this.model.inputSizeAlignment;
+    const alignment: number = this.modelDefinition.inputSizeAlignment;
     const unitPixels: number = alignment * alignment;
-    const minimumUnits: number = Math.ceil(this.model.minimumInputPixels / unitPixels);
-    const maximumUnits: number = Math.floor(this.model.maximumInputPixels / unitPixels);
+    const minimumUnits: number = Math.ceil(this.modelDefinition.minimumInputPixels / unitPixels);
+    const maximumUnits: number = Math.floor(this.modelDefinition.maximumInputPixels / unitPixels);
 
     let bestWidth: number = alignment;
     let bestHeight: number = minimumUnits * alignment;

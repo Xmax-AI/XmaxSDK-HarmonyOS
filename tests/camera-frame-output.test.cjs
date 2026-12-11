@@ -6,7 +6,7 @@ function fixture() {
   let callback;
   const frames = [], errors = [], logs = [];
   const load = loadEts({
-    '@kit.CameraKit': { camera: {} },
+    '@kit.CameraKit': { camera: { CameraPosition: { CAMERA_POSITION_FRONT: 'front' } } },
     '@kit.ArkUI': { display: {} },
     XmaxLogger: { XmaxLogger: { error: message => logs.push(message) } },
     'libxmax_video.so': { default: { createFrameReceiver(_w, _h, listener) {

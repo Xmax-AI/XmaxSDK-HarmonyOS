@@ -10,13 +10,13 @@
 
 import { RealtimeMediaSource } from './RealtimeMediaSource';
 import { ImageSize } from './ImageSize';
-import { ModelDefinition } from '../realtime/RealtimeModel';
+import { RealtimeModel } from '../realtime/RealtimeModel';
 
 /** The sizing rules for a realtime model's local media, generation canvases, and returned media. */
 export interface MediaServicing {
 
   /** The model definition used for media rules. */
-  readonly model: ModelDefinition;
+  readonly model: RealtimeModel;
 
   /**
    * Resolves aligned local dimensions and validates camera resolution buckets.
@@ -52,14 +52,11 @@ export interface MediaServicing {
   ): ImageSize;
 
   /**
-   * Resolves aspect-preserving return dimensions within width, height, and optional interpolation
-   * limits.
+   * Resolves aspect-preserving return dimensions within the downlink bounds.
    *
    * @param size The processed local media dimensions defining the result's aspect ratio.
    * @param maximumSize The positive, finite maximum result dimensions; fractional pixels are
    * allowed.
-   * @param frameInterpolationEnabled Whether to cap the returned area at 900000 pixels; defaults
-   * to false. This does not check device interpolation support.
    *
    * @returns Dimensions aligned to 4 within the limits, without upscaling local media. The exact
    * aspect ratio is preserved when possible; otherwise, dimensions are rounded down.
@@ -69,7 +66,6 @@ export interface MediaServicing {
    */
   resolveTargetSize(
     size: ImageSize,
-    maximumSize: ImageSize,
-    frameInterpolationEnabled?: boolean
+    maximumSize: ImageSize
   ): ImageSize;
 }

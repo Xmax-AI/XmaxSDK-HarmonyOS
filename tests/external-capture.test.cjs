@@ -87,7 +87,7 @@ test('external original size is resized within model limits, aligned to four, an
   const small = f.source(false, 200, 200);
   await f.controller.createExternalVideoStream(small);
   assert.ok(small.sink.videoFormat.width > 200);
-  assert.ok(small.sink.videoFormat.width * small.sink.videoFormat.height >= f.controller.mediaService.model.minimumInputPixels);
+  assert.ok(small.sink.videoFormat.width * small.sink.videoFormat.height >= f.load('service/realtime/RealtimeModel.ets').RealtimeModels.realtime(f.controller.mediaService.model).minimumInputPixels);
   await f.controller.stopExternalVideoStream();
 });
 

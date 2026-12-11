@@ -36,7 +36,7 @@ function imageFixture(t) {
         };
       }
     } },
-    MediaService: { MediaService: class { model = { defaultFrameRate: 24 }; resolveMediaSize(size) { return size; } } },
+    MediaService: { MediaService: class { model = 'x2.0'; resolveMediaSize(size) { return size; } } },
     MediaTimeline: { MediaTimeline: { currentTimestampUs: () => 1000 } }
   }, {
     setInterval: callback => { intervals.set(++intervalId, callback); return intervalId; },

@@ -3,12 +3,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { loadEts } = require('./ets-loader.cjs');
-const { createCameraKitFixture } = require('./camera-kit-fixture.cjs');
+const { createCameraKitFixture, cameraConfiguration } = require('./camera-kit-fixture.cjs');
 
 function fixture(cameraOptions = {}, globals = {}) {
   const calls = [], frames = [], errors = [], notifications = [];
   const kit = createCameraKitFixture(calls, cameraOptions);
   const load = loadEts({
+    '@ohos.systemDateTime': { default: { TimeType: { ACTIVE: 0 }, getUptime: () => 0 } },
     '@kit.ArkUI': { UIUtils: { getTarget: value => value } },
     '@kit.CameraKit': kit.kit, CameraFrameOutput: kit.frameOutput,
     PermissionManager: { PermissionManager: class {
@@ -21,16 +22,17 @@ function fixture(cameraOptions = {}, globals = {}) {
   }, globals);
   const { MediaController } = load('media/MediaController.ets');
   const { MediaService } = load('service/media/MediaService.ets');
-  const { RealtimeModels } = load('service/realtime/RealtimeModel.ets');
   const { RealtimeVideoFormat: Format } = load('service/realtime/RealtimeVideoFormat.ets');
   const { VideoRenderRegistry: Registry } = load('rendering/video/VideoRenderRegistry.ets');
   let failEncoding, acceptFrame = true;
   const rtc = {
     async initialize() { calls.push(['initialize']); }, async destroy() { calls.push(['destroy']); },
-    useExternalVideoSource() {}, configureLocalVideoMirror() {}, renderLibraryName: () => 'rtc',
+    useExternalVideoSource() {}, configureLocalVideoMirror(position, mirror) { calls.push(['mirror', position, mirror]); },
+    renderLibraryName: () => 'rtc',
     bindLocalVideo() { calls.push(['bind']); }, unbindLocalVideo() { calls.push(['unbind']); }
   };
-  const model = RealtimeModels.realtime('x2.0-sla');
+  const { RealtimeModels } = load('service/realtime/RealtimeModel.ets');
+  const model = RealtimeModels.realtime('x2.1');
   const media = new MediaController({}, rtc, {
     setVideoEncoderConfig(format) {
       if (failEncoding) { const error = failEncoding; failEncoding = null; throw error; }
@@ -40,11 +42,11 @@ function fixture(cameraOptions = {}, globals = {}) {
       if (acceptFrame) frames.push(frame);
       return acceptFrame;
     }
-  }, error => errors.push(error), new MediaService(model), format => notifications.push(format));
-  return { media, kit, calls, frames, errors, notifications, Format, Registry, model,
+  }, error => errors.push(error), new MediaService(model.name), format => notifications.push(format));
+  return { load, media, kit, calls, frames, errors, notifications, Format, Registry, model,
     failEncoding(error) { failEncoding = error; },
     acceptFrames(accepted) { acceptFrame = accepted; },
-    create: () => media.createLocalCameraStream(new Format(1080, 1920, 24, 1500, 6000, 'MaintainQuality'), 'front', true)
+    create: () => media.createLocalCameraStream(new Format(1080, 1920, 24, 1500, 6000, 'MaintainQuality'), cameraConfiguration(load, 'front', true))
   };
 }
 
@@ -60,6 +62,37 @@ function cameraClock() {
     clearTimeout(id) { timers.delete(id); }
   } };
 }
+
+test('camera IDs from the device list select external cameras and preserve the track across switches', async () => {
+  const f = fixture({ devices: [
+    { id: 'front', cameraPosition: 'front', connectionType: 0 },
+    { id: 'usb', hostDeviceName: 'USB camera', cameraPosition: 'unknown', connectionType: 1 }
+  ] });
+  const { MediaDevices } = f.load('foundation/media/MediaDevices.ets');
+  const { RealtimeCamera } = f.load('service/realtime/RealtimeCameraInputs.ets');
+  const devices = await MediaDevices.listCameraDevices({});
+  const config = { ...cameraConfiguration(f.load), camera: RealtimeCamera.device(devices[1].id),
+    mirror: true, rotation: 90, fixedFraming: true };
+  const stream = await f.media.createLocalCameraStream(new f.Format(1080, 1920, 30), config);
+  try {
+    assert.equal(devices[1].name, 'USB camera');
+    assert.equal(stream.videoTrack.cameraDevice.id, 'usb');
+    assert.equal(stream.videoTrack.cameraDevice.isExternal, true);
+    assert.throws(() => f.media.cameraToggleTarget(), { code: 'OPERATION_NOT_ALLOWED' });
+    assert.deepEqual(f.calls.find(call => call[0] === 'mirror'), ['mirror', undefined, true]);
+
+    await assert.rejects(f.media.switchCamera(RealtimeCamera.device('missing')), { code: 'INVALID_CONFIGURATION' });
+    assert.equal(stream.videoTrack.cameraDevice.id, 'usb');
+    assert.equal(f.calls.some(call => call[0] === 'camera-close'), false);
+
+    const switched = await f.media.switchCamera(RealtimeCamera.device(devices[0].id));
+    assert.equal(switched.videoTrack, stream.videoTrack);
+    assert.equal(switched.videoTrack.cameraDevice.id, 'front');
+    assert.equal(switched.videoTrack.position, 'front');
+  } finally {
+    await f.media.stopLocalCameraStream();
+  }
+});
 
 test('camera format changes preserve capture, microphone configuration, track, and bound views for all five ratios', async () => {
   const f = fixture(), local = await f.create(), track = local.videoTrack, observed = [];
@@ -221,7 +254,7 @@ test('camera format updates preserve bitrate-only changes and the chosen ratio a
     f.kit.emit({});
     await reencode;
     assert.deepEqual(local.videoTrack.videoFormat, encoding);
-    const switched = await f.media.switchCamera();
+    const switched = await f.media.switchCamera(f.media.cameraToggleTarget());
     assert.equal(switched.videoTrack, local.videoTrack);
     assert.equal(switched.videoTrack.position, 'back');
     assert.deepEqual(switched.videoTrack.videoFormat, encoding);
@@ -243,7 +276,7 @@ test('CameraKit zoom updates in place and switching cameras exposes the new sess
     assert.equal(track.videoFormat, format);
     assert.equal(f.media.hasAudio, true);
 
-    await f.media.switchCamera();
+    await f.media.switchCamera(f.media.cameraToggleTarget());
     assert.equal(f.media.currentTrack, track);
     assert.deepEqual({ ...f.media.currentCameraZoom }, { minRatio: 1, maxRatio: 8, ratio: 1 });
     assert.throws(() => f.media.setCameraZoomRatio(0.6), { code: 'INVALID_CONFIGURATION' });

@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loadEts } = require('./ets-loader.cjs');
 
-function fixture(position = 'back') {
+function fixture(position = 'back', mirrored = position === 'front') {
   let displayRotation = 0;
   let listener;
   let configureFailure = false;
@@ -41,7 +41,7 @@ function fixture(position = 'back') {
       getPreviewRotation: angle => (position === 'front' ? [270, 180, 90, 0] : [90, 180, 270, 0])[angle / 90],
       async release() { calls.push('release output'); }
     })
-  }, { size: { width: 1920, height: 1440 } }, position, () => {});
+  }, { size: { width: 1920, height: 1440 } }, position, () => {}, undefined, mirrored);
   const { RealtimeVideoFormat: Format } = load('service/realtime/RealtimeVideoFormat.ets');
   const format = new Format(1024, 1920, 30, 1500, 4000, 'MaintainQuality');
   return { output, format, Format, configurations, calls, errors,
@@ -50,6 +50,27 @@ function fixture(position = 'back') {
     failOff() { offFailure = true; }
   };
 }
+
+test('fixed framing composes the rotation correction with the requested mirror', async () => {
+  for (const [position, mirrored] of [['front', true], ['front', false], ['back', true], ['back', false]]) {
+    const f = fixture(position, mirrored);
+    const automatic = position === 'front' ? [270, 0] : [90, 180];
+    const correctionSign = mirrored ? -1 : 1;
+    const format = f.format.resized(1280, 704);
+    try {
+      f.output.configure(format, 30, true, false, true);
+      f.output.setRotation(90);
+      f.rotate(1);
+      f.output.setRotation(0);
+      assert.equal(f.output.currentVideoFormat, format);
+      assert.deepEqual(f.configurations.map(([width, height, angle]) => [width, height, angle]),
+        [[0, 0], [0, 90], [1, 90], [1, 0]].map(([display, correction]) =>
+          [1280, 704, (automatic[display] + correctionSign * correction + 360) % 360]));
+    } finally {
+      await f.output.release();
+    }
+  }
+});
 
 test('display rotation updates native pixels in both camera orientations and swaps output dimensions while preserving fps', async () => {
   for (const position of ['back', 'front']) {

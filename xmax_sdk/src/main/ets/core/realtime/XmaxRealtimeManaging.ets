@@ -12,7 +12,8 @@ import { RealtimeGenerationOptions } from '../../service/realtime/RealtimeGenera
 import { UplinkVideoStatisticsListener, DownlinkVideoStatisticsListener } from '../../foundation/rtc/VideoStatistics';
 import { RealtimeMediaFrameListener } from '../../service/realtime/RealtimeMediaFrame';
 import { image } from '@kit.ImageKit';
-import { CameraPosition } from '../../foundation/media/camera/CameraPosition';
+import { RealtimeCamera, RealtimeMicrophone } from '../../service/realtime/RealtimeCameraInputs';
+import { RealtimeCameraRotation } from '../../service/realtime/RealtimeCameraRotation';
 import { RealtimeContext } from '../../service/realtime/RealtimeContext';
 import { RealtimeMediaStream } from '../../service/realtime/RealtimeMediaStream';
 import { RealtimeNetworkQualityListener } from '../../service/realtime/RealtimeNetworkQuality';
@@ -37,13 +38,13 @@ import { RealtimeQualityLevel } from '../../stream/quality/RealtimeQualityLevel'
 export interface XmaxRealtimeManaging {
 
   /** The realtime configuration. */
-  readonly options: RealtimeConfiguration;
+  readonly configuration: RealtimeConfiguration;
 
   /** The current realtime connection state. */
   readonly currentState: RealtimeState;
 
   /** The camera's local output format, or undefined without a camera stream. Uplink quality does not affect it. */
-  readonly currentCameraVideoFormat: RealtimeVideoFormat | undefined;
+  readonly currentCameraFormat: RealtimeVideoFormat | undefined;
 
   /**
    * The active camera's zoom, or undefined when adjustable zoom is unavailable.
@@ -213,20 +214,32 @@ export interface XmaxRealtimeManaging {
    * Creates a camera stream for preview. Bind its track to a view; READY requires a valid frame and
    * preview binding.
    *
-   * @param videoFormat The local video format; defaults to the model's camera format.
-   * @param position The initial camera position; defaults to front.
-   * @param useMicrophone Whether to use the microphone, default false. Creation requests
-   * permission; connection starts capture and disconnection stops it.
-   * @param observeDisplayChange Whether to observe display changes, default true. False preserves
-   * capture orientation and ratio without rotation-triggered generation restarts.
+   * @param videoFormat The camera output format. Defaults to the model's format.
+   * @param camera The camera position or device ID. Defaults to the front camera when available.
+   * @param microphone The audio input for the connection. Defaults to disabled.
+   * @param rotation The clockwise correction from automatic orientation. Defaults to zero.
+   * @param mirror The mirror override. Omit to mirror front-facing cameras.
+   * @param warmupMs The minimum time from connection setup to publication. Defaults to zero.
    *
    * @returns The local media stream.
    */
   createLocalCameraStream(
     videoFormat?: RealtimeVideoFormat,
-    position?: CameraPosition,
-    useMicrophone?: boolean,
-    observeDisplayChange?: boolean
+    camera?: RealtimeCamera,
+    microphone?: RealtimeMicrophone,
+    rotation?: RealtimeCameraRotation,
+    mirror?: boolean,
+    warmupMs?: number
+  ): Promise<RealtimeMediaStream>;
+
+  /** Creates a camera stream using the model's output dimensions for the specified ratio. */
+  createLocalCameraStream(
+    videoFormat: RealtimeCameraRatio,
+    camera?: RealtimeCamera,
+    microphone?: RealtimeMicrophone,
+    rotation?: RealtimeCameraRotation,
+    mirror?: boolean,
+    warmupMs?: number
   ): Promise<RealtimeMediaStream>;
 
   /**
@@ -252,6 +265,9 @@ export interface XmaxRealtimeManaging {
   updateCameraFormat(
     videoFormat: RealtimeCameraRatio
   ): Promise<void>;
+
+  /** Applies a clockwise correction while retaining the track, connection, and generation task. */
+  setCameraRotation(rotation: RealtimeCameraRotation): Promise<void>;
 
   /**
    * Submits a zoom change to the active camera without replacing the local stream or generation task.
@@ -282,7 +298,20 @@ export interface XmaxRealtimeManaging {
    *
    * @returns The local stream with its updated camera position.
    */
-  switchCamera(): Promise<RealtimeMediaStream>;
+  toggleCamera(): Promise<RealtimeMediaStream>;
+
+  /**
+   * Switches to a camera from MediaDevices while previewing or connected without generation.
+   * Retains the track and verifies a frame from the new device before returning.
+   */
+  switchCamera(deviceId: string): Promise<RealtimeMediaStream>;
+
+  /**
+   * Switches a microphone-enabled camera stream to an input from MediaDevices.
+   * Call while previewing or connected without generation. Omit the ID for system routing.
+   * Selecting a device by ID requires API 21 or later.
+   */
+  switchMicrophone(deviceId?: string): Promise<void>;
 
   /**
    * Creates a local media stream from a device video file.

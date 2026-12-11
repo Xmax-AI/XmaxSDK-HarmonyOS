@@ -237,7 +237,7 @@ Use your front camera to turn yourself into a character from a reference image i
 ```ts
 import { common } from '@kit.AbilityKit'
 import {
-  RealtimeConfiguration, RealtimeContext, RealtimeModel, RealtimeModels,
+  RealtimeConfiguration, RealtimeContext, RealtimeModel,
   RealtimeVideoTrack, XmaxClient, XmaxConfiguration, XmaxEnvironment,
   XmaxRealtimeDualVideo
 } from '@xmax/sdk'
@@ -251,7 +251,7 @@ const client = new XmaxClient(
 
 // Initialize the realtime manager
 const realtime = client.createRealtimeManager(
-  new RealtimeConfiguration(RealtimeModels.realtime(RealtimeModel.X2_1))
+  new RealtimeConfiguration(RealtimeModel.X2_2)
 )
 
 // Create the video view
@@ -281,8 +281,11 @@ this.remoteTrack = remoteStream.videoTrack
 await realtime.close()
 ```
 
-Pass `RealtimeModels.realtime(RealtimeModel.X2_2_SLA)` to `RealtimeConfiguration` for X2.2 SLA.
-It uses the local media settings of `x2.0-sla`.
+Choose `RealtimeModel.X2_0`, `X2_1`, `X2_1_FLASH`, `X2_2`, or `X2_2_FLASH`. The SDK sends
+the matching ID from `x2.0`, `x2.1`, `x2.1-flash`, `x2.2`, and `x2.2-flash`.
+Use `X2_2` for new integrations with the standard model and `X2_2_FLASH` for Flash.
+`X2_0`, `X2_1`, and `X2_1_FLASH` are deprecated.
+Realtime session requests select VeRTC (`vertc`).
 
 <br>
 

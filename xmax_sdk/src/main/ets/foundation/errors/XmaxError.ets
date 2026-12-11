@@ -17,6 +17,9 @@ export enum XmaxErrorCode {
   /** Arguments, configuration, or lifecycle state do not permit the operation. */
   INVALID_CONFIGURATION = 'INVALID_CONFIGURATION',
 
+  /** The current device or lifecycle state does not support the operation. */
+  OPERATION_NOT_ALLOWED = 'OPERATION_NOT_ALLOWED',
+
   /** An unexpected SDK failure without a more specific category. */
   INTERNAL_ERROR = 'INTERNAL_ERROR',
 

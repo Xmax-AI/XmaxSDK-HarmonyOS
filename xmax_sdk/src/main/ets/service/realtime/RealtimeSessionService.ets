@@ -22,6 +22,9 @@ import {
 
 const SESSION_HEARTBEAT_INTERVAL_MS: number = 10000;
 
+/** The provider supported by the SDK's RTC adapter. */
+const RTC_PROVIDER: string = 'vertc';
+
 /** Manages realtime session creation, heartbeats, and closure. */
 export class RealtimeSessionService implements RealtimeSessionServicing {
 
@@ -46,7 +49,7 @@ export class RealtimeSessionService implements RealtimeSessionServicing {
   }
 
   /**
-   * Creates a session for a realtime generation model.
+   * Creates a VeRTC session for a realtime generation model.
    *
    * @param model The generation model name sent when creating the server session.
    *
@@ -55,7 +58,7 @@ export class RealtimeSessionService implements RealtimeSessionServicing {
   async createSession(
     model: string
   ): Promise<RealtimeSession> {
-    const body: Record<string, string> = { 'model': model };
+    const body: Record<string, string> = { 'model': model, 'provider': RTC_PROVIDER };
     const value = await this.apiService.post<Object>(
       '/session',
       body

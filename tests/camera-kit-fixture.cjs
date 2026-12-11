@@ -1,14 +1,17 @@
 function createCameraKitFixture(calls = [], options = {}) {
   const listeners = [], outputs = [];
-  const front = { id: 'front', cameraPosition: 'front' };
-  const back = { id: 'back', cameraPosition: 'back' };
+  const front = { id: 'front', cameraId: 'front', cameraPosition: 'front', connectionType: 0 };
+  const back = { id: 'back', cameraId: 'back', cameraPosition: 'back', connectionType: 0 };
   const profiles = options.profiles ?? [
     { format: 'yuv420sp', size: { width: 1920, height: 1440 } },
     { format: 'yuv420sp', size: { width: 1440, height: 1080 } }
   ];
 
   const cameraManager = {
-    getSupportedCameras() { return options.devices ?? [front, back]; },
+    getSupportedCameras() {
+      return options.devices ? options.devices.map(device => ({ ...device, cameraId: device.cameraId ?? device.id })) :
+        [front, back];
+    },
     getSupportedOutputCapability(device, mode) {
       calls.push(['camera-capability', device.id, mode]);
       return { previewProfiles: profiles };
@@ -59,6 +62,7 @@ function createCameraKitFixture(calls = [], options = {}) {
     static create(_manager, selectedProfile, _position, listener) {
       calls.push(['camera-frame-output', selectedProfile.size.width, selectedProfile.size.height]);
       listeners.push(listener);
+      const subsequentOutput = outputs.length > 0;
       const frameOutput = {
         currentVideoFormat: null,
         output: {
@@ -76,11 +80,16 @@ function createCameraKitFixture(calls = [], options = {}) {
           }
         },
         configure(format, fps, _observeDisplayChange, preserveDimensions = false, fixedFraming = false) {
+          const firstConfiguration = this.currentVideoFormat === null;
           this.fixedFraming = fixedFraming;
           this.currentVideoFormat = options.landscape && !preserveDimensions && !fixedFraming ?
             { width: Math.max(format.width, format.height), height: Math.min(format.width, format.height), fps: format.fps } : format;
           calls.push(['camera', this.currentVideoFormat.width, this.currentVideoFormat.height, fps]);
+          if (subsequentOutput && firstConfiguration && options.autoFrameOnSwitch !== false) {
+            queueMicrotask(() => listener({ format: this.currentVideoFormat }));
+          }
         },
+        setRotation(rotation) { this.rotation = rotation; },
         updateOrientation() {
           if (options.landscape && this.currentVideoFormat && !this.fixedFraming) {
             this.currentVideoFormat = { ...this.currentVideoFormat,
@@ -98,6 +107,7 @@ function createCameraKitFixture(calls = [], options = {}) {
   return {
     kit: { camera: {
       CameraPosition: { CAMERA_POSITION_FRONT: 'front', CAMERA_POSITION_BACK: 'back' },
+      ConnectionType: { CAMERA_CONNECTION_BUILT_IN: 0 },
       CameraFormat: { CAMERA_FORMAT_YUV_420_SP: 'yuv420sp' },
       SceneMode: { NORMAL_VIDEO: 'normal-video' },
       getCameraManager() { return cameraManager; }
@@ -112,4 +122,15 @@ function createCameraKitFixture(calls = [], options = {}) {
   };
 }
 
-module.exports = { createCameraKitFixture };
+function cameraConfiguration(load, position = 'front', enableMicrophone = false) {
+  const { RealtimeCamera, RealtimeMicrophone } = load('service/realtime/RealtimeCameraInputs.ets');
+  return {
+    camera: RealtimeCamera.position(position),
+    microphone: enableMicrophone ? RealtimeMicrophone.SYSTEM_DEFAULT : RealtimeMicrophone.DISABLED,
+    rotation: 0,
+    warmupMs: 0,
+    fixedFraming: false
+  };
+}
+
+module.exports = { createCameraKitFixture, cameraConfiguration };

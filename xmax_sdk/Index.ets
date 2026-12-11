@@ -52,7 +52,6 @@ export {
   RealtimeVideoEncoderPreference
 } from './src/main/ets/service/realtime/RealtimeVideoFormat';
 export { RealtimeQualityLevel } from './src/main/ets/stream/quality/RealtimeQualityLevel';
-export { RealtimeCameraRatio } from './src/main/ets/service/realtime/RealtimeCameraRatio';
 export { RealtimeCameraZoom } from './src/main/ets/service/realtime/RealtimeCameraZoom';
 export {
   RealtimeVideoTrack
@@ -72,6 +71,10 @@ export { TrajectoryPoint } from './src/main/ets/rendering/trajectory/TrajectoryP
 export {
   CameraPosition
 } from './src/main/ets/foundation/media/camera/CameraPosition';
+export { CameraDevice, MediaDevices, MicrophoneDevice } from './src/main/ets/foundation/media/MediaDevices';
+export { RealtimeCamera, RealtimeMicrophone } from './src/main/ets/service/realtime/RealtimeCameraInputs';
+export { RealtimeCameraRatio } from './src/main/ets/service/realtime/RealtimeCameraRatio';
+export { RealtimeCameraRotation } from './src/main/ets/service/realtime/RealtimeCameraRotation';
 export { VideoContentMode } from './src/main/ets/foundation/media/video/VideoContentMode';
 export {
   RealtimePoint

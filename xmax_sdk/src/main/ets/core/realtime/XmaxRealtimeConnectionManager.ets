@@ -222,6 +222,7 @@ export class XmaxRealtimeConnectionManager {
    * @param isCurrent The callback checking connection operation validity.
    * @param onHeartbeatFailure The session heartbeat failure handler.
    * @param targetSize The optional result stream target dimensions.
+   * @param beforePublish The optional preparation to complete before local publication.
    *
    * @returns The remote stream after connection and rendering registration.
    */
@@ -231,7 +232,8 @@ export class XmaxRealtimeConnectionManager {
     includeLocalAudio: boolean,
     isCurrent: ConnectionValidity,
     onHeartbeatFailure: ConnectionHeartbeatFailureHandler,
-    targetSize?: ImageSize
+    targetSize?: ImageSize,
+    beforePublish?: () => Promise<void>
   ): Promise<RealtimeMediaStream> {
     this.timing.beginConnection();
     let session: RealtimeSession | null = null;
@@ -260,7 +262,8 @@ export class XmaxRealtimeConnectionManager {
         includeLocalAudio,
         (): void => {
           this.ensureCurrent(isCurrent);
-        }
+        },
+        beforePublish
       );
       this.ensureCurrent(isCurrent);
 

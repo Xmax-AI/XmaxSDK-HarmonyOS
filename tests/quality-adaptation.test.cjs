@@ -101,8 +101,8 @@ test('public quality levels and adaptive configuration retain compatible default
   const f = fixture();
   const { RealtimeQualityLevel: Level } = f.load('stream/quality/RealtimeQualityLevel.ets');
   const { RealtimeConfiguration } = f.load('core/realtime/RealtimeConfiguration.ets');
-  const { RealtimeModels, RealtimeModel } = f.load('service/realtime/RealtimeModel.ets');
-  const model = RealtimeModels.realtime(RealtimeModel.X2_1);
+  const { RealtimeModel } = f.load('service/realtime/RealtimeModel.ets');
+  const model = RealtimeModel.X2_1;
   assert.deepEqual([Level.L1, Level.L2, Level.L3, Level.L4, Level.L5], [1, 2, 3, 4, 5]);
   assert.equal(new RealtimeConfiguration(model).isAdaptiveQualityEnabled, true);
   assert.equal(new RealtimeConfiguration(model, false).isAdaptiveQualityEnabled, false);
@@ -111,12 +111,12 @@ test('public quality levels and adaptive configuration retain compatible default
 
 test('disabled adaptation starts at L1 and manual changes neither read nor overwrite history', () => {
   const f = fixture(), baseline = new f.Format(1024, 1920, 30);
-  const history = new f.QualityHistory('x2.0-sla', f.store);
+  const history = new f.QualityHistory('x2.1', f.store);
   history.write(4, false); history.write(5, true);
-  const restored = f.controller.prepareQuality(baseline, 'x2.0-sla', 600000);
+  const restored = f.controller.prepareQuality(baseline, 'x2.1', 600000);
   assert.equal(restored.uplinkLevel, 4);
   assert.equal(restored.downlinkLevel, 5);
-  const disabled = f.controller.prepareQuality(baseline, 'x2.0-sla', 600000, false);
+  const disabled = f.controller.prepareQuality(baseline, 'x2.1', 600000, false);
   assert.equal(disabled.uplinkLevel, 1);
   assert.equal(disabled.downlinkLevel, 1);
   f.controller.completeQuality(false, 3, true);
@@ -129,7 +129,7 @@ test('disabled adaptation starts at L1 and manual changes neither read nor overw
   assert.equal(rebased.minimumInputPixels, 600000);
   assert.equal(rebased.uplinkLevel, 3);
   assert.equal(rebased.downlinkLevel, 2);
-  assert.equal(f.controller.prepareQuality(baseline, 'x2.0-sla', 600000, false).uplinkLevel, 1);
+  assert.equal(f.controller.prepareQuality(baseline, 'x2.1', 600000, false).uplinkLevel, 1);
 });
 
 test('uplink honors model minimum area without upscaling; downlink ignores the uplink floor', () => {
@@ -152,7 +152,7 @@ test('uplink honors model minimum area without upscaling; downlink ignores the u
 });
 
 test('history separates models and directions, expires after one hour and rejects clock rollback', () => {
-  const f = fixture(), history = new f.QualityHistory('x2.0-sla', f.store);
+  const f = fixture(), history = new f.QualityHistory('x2.1', f.store);
   history.write(4, false, 1000);
   assert.equal(history.read(false, 1001), 4);
   assert.equal(history.read(true, 1001), 2);
@@ -162,15 +162,15 @@ test('history separates models and directions, expires after one hour and reject
   assert.equal(history.read(false, 999), 2);
   history.write(8, false, 1002);
   assert.equal(history.read(false, 1003), 4);
-  assert.equal(f.store.getNumber('xmax.quality.volcengine.x2.0-sla.uplink'), 4);
+  assert.equal(f.store.getNumber('xmax.quality.volcengine.x2.1.uplink'), 4);
 });
 
 test('Preferences preserves successful history across controller instances; failed applications are never saved', () => {
   const f = fixture();
   const { QualityPreferences } = f.load('stream/quality/QualityPreferences.ets');
-  const first = new f.QualityHistory('x2.0-sla', new QualityPreferences({}));
+  const first = new f.QualityHistory('x2.1', new QualityPreferences({}));
   first.write(3, true);
-  const second = new f.QualityHistory('x2.0-sla', new QualityPreferences({}));
+  const second = new f.QualityHistory('x2.1', new QualityPreferences({}));
   assert.equal(second.read(true), 3);
   assert.equal(second.read(false), 2);
   f.controller.prepareQuality(new f.Format(1920, 1080, 30), 'x2.0');
@@ -185,7 +185,7 @@ test('Preferences preserves successful history across controller instances; fail
 
 test('adaptive quality is independent of application listeners, and rebase preserves levels on camera rotation', () => {
   const f = fixture(), adaptive = [], app = [];
-  f.controller.prepareQuality(new f.Format(1920, 1080, 30), 'x2.0-sla');
+  f.controller.prepareQuality(new f.Format(1920, 1080, 30), 'x2.1');
   f.controller.setAdaptiveQualityListener((quality, now) => adaptive.push({ quality, now }));
   f.sample(f.RtcLevel.BAD, f.RtcLevel.GOOD);
   assert.equal(adaptive.length, 1);

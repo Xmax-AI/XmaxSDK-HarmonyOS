@@ -16,17 +16,35 @@ import { ImageSize } from '../media/ImageSize';
 /** A realtime generation model supported by XmaxSDK. */
 export enum RealtimeModel {
 
-  /** The X2.0 model. */
+  /**
+   * The X2.0 model.
+   *
+   * @deprecated Use `RealtimeModel.X2_2` for new integrations.
+   */
   X2_0 = 'x2.0',
 
-  /** The X2.1 model. */
-  X2_1 = 'x2.0-sla',
+  /**
+   * The X2.1 model.
+   *
+   * @deprecated Use `RealtimeModel.X2_2` for new integrations.
+   */
+  X2_1 = 'x2.1',
 
-  /** The X2.2 SLA model. */
-  X2_2_SLA = 'x2.2-sla'
+  /**
+   * The X2.1 Flash model.
+   *
+   * @deprecated Use `RealtimeModel.X2_2_FLASH` for new integrations.
+   */
+  X2_1_FLASH = 'x2.1-flash',
+
+  /** The X2.2 model. */
+  X2_2 = 'x2.2',
+
+  /** The X2.2 Flash model. */
+  X2_2_FLASH = 'x2.2-flash'
 }
 
-/** A realtime model's identity, session API URL, input constraints, and default media format. */
+/** A built-in realtime model's input constraints and default media format. */
 export class ModelDefinition {
 
   /** The model name sent to the server. */
@@ -39,17 +57,13 @@ export class ModelDefinition {
         return 'X2.0';
       case RealtimeModel.X2_1:
         return 'X2.1';
-      case RealtimeModel.X2_2_SLA:
-        return 'X2.2 SLA';
+      case RealtimeModel.X2_1_FLASH:
+        return 'X2.1-Flash';
+      case RealtimeModel.X2_2:
+        return 'X2.2';
+      case RealtimeModel.X2_2_FLASH:
+        return 'X2.2-Flash';
     }
-  }
-
-  /**
-   * The model's session API URL; undefined inherits the client environment without changing storage
-   * services.
-   */
-  get baseURL(): string | undefined {
-    return undefined;
   }
 
   /**
@@ -77,7 +91,7 @@ export class ModelDefinition {
       case RealtimeModel.X2_0:
         return new Map<RealtimeCameraRatio, ImageSize>();
       case RealtimeModel.X2_1:
-      case RealtimeModel.X2_2_SLA:
+      case RealtimeModel.X2_2:
         return new Map<RealtimeCameraRatio, ImageSize>([
           [RealtimeCameraRatio.RATIO_16_9, new ImageSize(1920, 1080)],
           [RealtimeCameraRatio.RATIO_9_16, new ImageSize(1080, 1920)],
@@ -85,12 +99,21 @@ export class ModelDefinition {
           [RealtimeCameraRatio.RATIO_3_4, new ImageSize(1152, 1536)],
           [RealtimeCameraRatio.RATIO_4_3, new ImageSize(1536, 1152)]
         ]);
+      case RealtimeModel.X2_1_FLASH:
+      case RealtimeModel.X2_2_FLASH:
+        return new Map<RealtimeCameraRatio, ImageSize>([
+          [RealtimeCameraRatio.RATIO_9_16, new ImageSize(704, 1280)],
+          [RealtimeCameraRatio.RATIO_16_9, new ImageSize(1280, 704)],
+          [RealtimeCameraRatio.RATIO_1_1, new ImageSize(960, 960)],
+          [RealtimeCameraRatio.RATIO_4_3, new ImageSize(1024, 768)],
+          [RealtimeCameraRatio.RATIO_3_4, new ImageSize(768, 1024)]
+        ]);
     }
   }
 
-  /** The minimum variable generation canvas area, in pixels. Small local media is not upscaled. */
+  /** The minimum uplink or variable generation canvas area, in pixels. */
   get minimumInputPixels(): number {
-    return 600000;
+    return this.name === RealtimeModel.X2_0 ? 600000 : 200000;
   }
 
   /** The maximum local media area, in pixels, also limiting variable generation canvases. */
@@ -99,8 +122,11 @@ export class ModelDefinition {
       case RealtimeModel.X2_0:
         return 1280000;
       case RealtimeModel.X2_1:
-      case RealtimeModel.X2_2_SLA:
+      case RealtimeModel.X2_2:
         return 2100000;
+      case RealtimeModel.X2_1_FLASH:
+      case RealtimeModel.X2_2_FLASH:
+        return 960 * 960;
     }
   }
 
@@ -114,32 +140,18 @@ export class ModelDefinition {
 
   /** The frame rate used when no video format is specified, in fps. */
   get defaultFrameRate(): number {
-    switch (this.name) {
-      case RealtimeModel.X2_0:
-        return 30;
-      case RealtimeModel.X2_1:
-      case RealtimeModel.X2_2_SLA:
-        return 30;
-    }
+    return 30;
   }
 
-  /** The default camera capture dimensions and frame rate. */
+  /** The default portrait camera capture format. */
   get defaultCameraVideoFormat(): RealtimeVideoFormat {
-    switch (this.name) {
-      case RealtimeModel.X2_0:
-        return new RealtimeVideoFormat(
-          832,
-          1472,
-          this.defaultFrameRate
-        );
-      case RealtimeModel.X2_1:
-      case RealtimeModel.X2_2_SLA:
-        return new RealtimeVideoFormat(
-          1080,
-          1920,
-          this.defaultFrameRate
-        );
-    }
+    const portrait: ImageSize | undefined = this.resolutionBuckets.find((size: ImageSize): boolean =>
+      size.width < size.height);
+    return new RealtimeVideoFormat(
+      portrait?.width ?? 832,
+      portrait?.height ?? 1472,
+      this.defaultFrameRate
+    );
   }
 
   /**
@@ -150,7 +162,7 @@ export class ModelDefinition {
   constructor(
     name: RealtimeModel
   ) {
-    if (name !== RealtimeModel.X2_0 && name !== RealtimeModel.X2_1 && name !== RealtimeModel.X2_2_SLA) {
+    if (!Object.values(RealtimeModel).includes(name)) {
       throw new XmaxError(
         XmaxErrorCode.INVALID_CONFIGURATION,
         `Unsupported realtime model: ${name}`

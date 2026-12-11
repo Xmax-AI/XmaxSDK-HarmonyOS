@@ -380,11 +380,13 @@ export class StreamController implements StreamControlling, RtcEventListener {
    * @param connection The room, user, token, and target bot information.
    * @param includeLocalAudio Whether to publish local audio with video.
    * @param ensureActive The callback checking connection validity across asynchronous boundaries.
+   * @param beforePublish The optional preparation to complete after joining and before publication.
    */
   async connect(
     connection: RealtimeSessionConnection,
     includeLocalAudio: boolean,
-    ensureActive: () => void
+    ensureActive: () => void,
+    beforePublish?: () => Promise<void>
   ): Promise<void> {
     await this.roomController.join(
       connection,
@@ -397,6 +399,10 @@ export class StreamController implements StreamControlling, RtcEventListener {
       connection.botName
     );
 
+    if (beforePublish !== undefined) {
+      await beforePublish();
+      ensureActive();
+    }
     this.publishLocalStream(includeLocalAudio);
   }
 

@@ -121,7 +121,7 @@ test('GET, POST, PUT and DELETE headers match room runtime without changing API 
   device.distributionOSVersion = 'changed'; device.productModel = 'changed';
   const { ApiService } = f.load('service/network/ApiService.ets');
   const api = new ApiService('test-key', 'https://cloud.xmax.22duck.cn/open/api/v1');
-  const body = { model: 'x2.0-sla', size: [1024, 1920] };
+  const body = { model: 'x2.1', size: [1024, 1920] };
   assert.deepEqual(await api.get('/sessions'), { ok: true });
   await api.post('/sessions', body);
   await api.put('/sessions/id', body);
@@ -138,7 +138,7 @@ test('GET, POST, PUT and DELETE headers match room runtime without changing API 
     assert.equal(options.extraData, ['POST', 'PUT'].includes(options.method) ? JSON.stringify(body) : undefined);
   }
   assert.deepEqual(firstRuntime, expectedRuntime);
-  assert.deepEqual(body, { model: 'x2.0-sla', size: [1024, 1920] });
+  assert.deepEqual(body, { model: 'x2.1', size: [1024, 1920] });
 });
 
 test('unavailable device properties do not prevent API requests or room events', async () => {
@@ -167,7 +167,7 @@ test('task IDs encode all 16 UUID bytes using unpadded Base64URL and the runtime
   const manager = new XmaxRealtimeGenerationManager({ start: task => mediaStarts.push(task) }, {
     async beginGeneration(task) { starts.push(task); }
   }, new (f.load('service/media/MediaService.ets').MediaService)(
-    f.load('service/realtime/RealtimeModel.ets').RealtimeModels.realtime('x2.0-sla')));
+    'x2.1'));
   for (const uuid of uuids) {
     const id = await manager.start(f.format, new f.Context('prompt'), () => {});
     const bytes = Buffer.from(uuid.replaceAll('-', ''), 'hex');
@@ -206,7 +206,7 @@ test('signaling uses the task ID while outgoing frame SEI appends a consecutive 
   const manager = new XmaxRealtimeGenerationManager({
     start: (id, format) => { mediaStarts.push(id); mediaFormats.push(format); }, stop() {}
   }, stream, new (f.load('service/media/MediaService.ets').MediaService)(
-    f.load('service/realtime/RealtimeModel.ets').RealtimeModels.realtime('x2.0-sla')));
+    'x2.1'));
   await stream.connect({ roomId: 'room', userId: 'user', token: 'test', botName: 'bot' }, false, () => {});
   const frame = { id: 'frame' };
   stream.pushLocalVideoFrame(frame);

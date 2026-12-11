@@ -3,7 +3,6 @@ import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   CameraPosition,
-  RealtimeCameraRatio,
   UplinkVideoStatistics,
   DownlinkVideoStatistics,
   RealtimeNetworkQuality,
@@ -14,8 +13,11 @@ import {
   RealtimeConnectionState,
   RealtimeReasonKind,
   RealtimeContext,
+  RealtimeCamera,
+  RealtimeCameraRatio,
   RealtimeMediaStream,
   RealtimeMediaFrame,
+  RealtimeMicrophone,
   RealtimeModels,
   RealtimeState,
   XmaxClient,
@@ -340,13 +342,12 @@ export class RealtimeViewModel {
         context
       );
       const manager: XmaxRealtimeManaging = client.createRealtimeManager(
-        new RealtimeConfiguration(
-          RealtimeModels.realtime(XLabModelSelection.current())
-        )
+        new RealtimeConfiguration(XLabModelSelection.current())
       );
       connectingManager = manager;
       this.realtimeManager = manager;
-      this.state.supportedCameraRatios = manager.options.model.resolutionBuckets.flatMap((size): RealtimeCameraRatio[] => {
+      const model = RealtimeModels.realtime(manager.configuration.model);
+      this.state.supportedCameraRatios = model.resolutionBuckets.flatMap((size): RealtimeCameraRatio[] => {
         const ratio: RealtimeCameraRatio | undefined = cameraRatioForSize(size.width, size.height);
         return ratio === undefined ? [] : [ratio];
       });
@@ -415,7 +416,7 @@ export class RealtimeViewModel {
           this.state.remoteVideoTrack = this.remoteStream?.videoTrack ?? null;
         }
         this.state.connectionState = state.connectionState;
-        this.state.cameraVideoFormat = manager.currentCameraVideoFormat;
+        this.state.cameraVideoFormat = manager.currentCameraFormat;
         this.refreshQualityLevels();
         if (state.connectionState === RealtimeConnectionState.CONNECTING) {
           this.pendingGenerationRestart = false;
@@ -457,7 +458,7 @@ export class RealtimeViewModel {
       }
       this.localStream = localStream;
       this.state.localVideoTrack = localStream.videoTrack ?? null;
-      this.state.cameraVideoFormat = manager.currentCameraVideoFormat;
+      this.state.cameraVideoFormat = manager.currentCameraFormat;
       this.state.cameraZoom = manager.currentCameraZoom;
       if (localVideoPath.length > 0 || localImagePath.length > 0) {
         this.state.isLocalPreviewLoading = false;
@@ -498,7 +499,7 @@ export class RealtimeViewModel {
 
   async updateCameraRatio(ratio: RealtimeCameraRatio): Promise<void> {
     const manager: XmaxRealtimeManaging | null = this.realtimeManager;
-    if (manager === null || manager.currentCameraVideoFormat === undefined || !this.state.canUpdateCameraFormat ||
+    if (manager === null || manager.currentCameraFormat === undefined || !this.state.canUpdateCameraFormat ||
       this.connecting || this.switchingCamera || this.changingLocalMedia || this.generationUpdating) {
       return;
     }
@@ -508,7 +509,7 @@ export class RealtimeViewModel {
     try {
       await manager.updateCameraFormat(ratio);
       if (this.realtimeManager === manager) {
-        this.state.cameraVideoFormat = manager.currentCameraVideoFormat;
+        this.state.cameraVideoFormat = manager.currentCameraFormat;
       }
     } catch (error) {
       if (this.realtimeManager === manager) {
@@ -555,11 +556,11 @@ export class RealtimeViewModel {
     try {
       this.state.isGenerationStarting =
         manager.currentState.connectionState === RealtimeConnectionState.GENERATING;
-      const stream: RealtimeMediaStream = await manager.switchCamera();
+      const stream: RealtimeMediaStream = await manager.toggleCamera();
       if (this.realtimeManager === manager) {
         this.localStream = stream;
         this.state.localVideoTrack = stream.videoTrack ?? null;
-        this.state.cameraVideoFormat = manager.currentCameraVideoFormat;
+        this.state.cameraVideoFormat = manager.currentCameraFormat;
         if (manager.currentState.connectionState === RealtimeConnectionState.GENERATING) {
           this.state.remoteVideoTrack = this.remoteStream?.videoTrack ?? null;
         }
@@ -1156,12 +1157,13 @@ export class RealtimeViewModel {
       return manager.createLocalImageStream(localImagePath);
     }
 
+    const model = RealtimeModels.realtime(manager.configuration.model);
     if (localVideoPath.length > 0) {
       if (this.usesExternalSource) {
         const source: RealtimeFileVideoSource = await RealtimeFileVideoSource.create(
           localVideoPath,
-          manager.options.model.defaultFrameRate,
-          manager.options.model.maximumInputPixels
+          model.defaultFrameRate,
+          model.maximumInputPixels
         );
         try {
           return await manager.createExternalVideoStream(source);
@@ -1174,9 +1176,9 @@ export class RealtimeViewModel {
     }
 
     return manager.createLocalCameraStream(
-      manager.options.model.defaultCameraVideoFormat,
-      CameraPosition.FRONT,
-      true
+      model.defaultCameraVideoFormat,
+      RealtimeCamera.position(CameraPosition.FRONT),
+      RealtimeMicrophone.SYSTEM_DEFAULT
     );
   }
 

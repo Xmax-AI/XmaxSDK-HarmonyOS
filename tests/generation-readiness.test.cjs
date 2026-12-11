@@ -113,10 +113,9 @@ function fixture(t, timingOptions = {}) {
   const { XmaxRealtimeManager } = load('core/realtime/XmaxRealtimeManager.ets');
   const { XmaxError, XmaxErrorCode: Code } = load('foundation/errors/XmaxError.ets');
   const { RealtimeConnectionState: State } = load('service/realtime/RealtimeState.ets');
-  const { RealtimeModels } = load('service/realtime/RealtimeModel.ets');
   const { RealtimeConfiguration } = load('core/realtime/RealtimeConfiguration.ets');
   const manager = new XmaxRealtimeManager({}, new RealtimeConfiguration(
-    RealtimeModels.realtime('x2.0-sla'), timingOptions.isAdaptiveQualityEnabled ?? true), {});
+    'x2.1', timingOptions.isAdaptiveQualityEnabled ?? true), {});
   manager.setStateListener(state => { events.push(`state:${state.connectionState}`); if (state.reason?.error) errors.push(state.reason.error); });
   const remote = new RemoteStream('room', 'bot');
   t.after(async () => { await manager.close(); assert.equal(timers.size, 0); });
@@ -639,7 +638,7 @@ test('manual uplink and downlink levels preserve the task, capture baseline and 
   assert.equal(f.manager.downlinkQualityLevel, Level.L2);
   assert.equal(f.rtc.encodings.length, count + 1);
   const encoding = f.rtc.encodings.at(-1);
-  assert.deepEqual([encoding.width, encoding.height, encoding.frameRate], [576, 1080, 16]);
+  assert.deepEqual([encoding.width, encoding.height, encoding.frameRate], [512, 960, 16]);
   assert.equal(remote.videoTrack.videoFormat, previousRemote);
   assert.equal(f.messages.filter(m => m.event === 'change_target_size').length, 0);
   await f.manager.setDownlinkQualityLevel(Level.L3);

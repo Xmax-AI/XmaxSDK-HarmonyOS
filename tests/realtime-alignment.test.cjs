@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { loadEts } = require('./ets-loader.cjs');
-const { createCameraKitFixture } = require('./camera-kit-fixture.cjs');
+const { createCameraKitFixture, cameraConfiguration } = require('./camera-kit-fixture.cjs');
 
 const platform = {
   XLabLocalization: { XLabLocalization: {
@@ -28,12 +28,13 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function managerFixture(modelName = 'x2.0-sla') {
+function managerFixture(modelName = 'x2.1') {
   const calls = { sessions: [], closed: [], starts: [], updates: [], stops: [], audio: [], switches: 0,
     heartbeats: [] };
-  const timers = [];
+  const timers = new Map();
+  let timerId = 0;
   let sessionGate = null, autoConfirm = true, holdPreview = false, media, stream, api;
-  let Track, Format, MediaStream, XmaxError, Code, CameraPosition, updatePosition, RealtimeCameraZoom;
+  let Track, Format, MediaStream, XmaxError, Code, CameraPosition, updateCameraDevice, RealtimeCameraZoom, RealtimeCamera, RealtimeMicrophone;
   class FakeMedia {
     constructor(_context, _rtc, _stream, _error, _service, formatListener, endedListener) {
       media = this; this.currentTrack = null; this.hasAudio = true; this.formatListener = formatListener; this.onError = _error;
@@ -57,13 +58,18 @@ function managerFixture(modelName = 'x2.0-sla') {
       format.validate();
       const { MediaService } = load('service/media/MediaService.ets');
       const { ImageSize } = load('service/media/ImageSize.ets');
-      new MediaService(manager.options.model).resolveMediaSize(new ImageSize(format.width, format.height), 'camera');
+      new MediaService(manager.configuration.model).resolveMediaSize(new ImageSize(format.width, format.height), 'camera');
       this.formatListener(format);
       load('service/realtime/RealtimeVideoTrack.ets').updateRealtimeVideoTrackFormat(this.currentTrack, format);
     }
-    async createLocalCameraStream(format, position) {
+    setCameraRotation(rotation) { this.rotation = rotation; }
+    async createLocalCameraStream(format, configuration) {
       if (this.currentTrack) throw new XmaxError(Code.INVALID_CONFIGURATION, 'Already started');
+      const position = configuration.camera?.cameraPosition ?? CameraPosition.FRONT;
+      this.cameraWarmupMs = configuration.warmupMs;
+      this.cameraCapture = configuration;
       this.currentTrack = new Track('video0', format, position);
+      updateCameraDevice(this.currentTrack, { id: position, name: position, position, isExternal: false });
       return new MediaStream('local', this.currentTrack);
     }
     async stopLocalCameraStream() { this.currentTrack = null; }
@@ -90,10 +96,15 @@ function managerFixture(modelName = 'x2.0-sla') {
     stopMicrophoneCapture() {}
     prepareForClose() {}
     setCameraPreviewReadyHandler(listener) { this.readyHandler = listener; if (!holdPreview) listener?.(); }
-    async switchCamera() {
+    cameraToggleTarget() {
+      if (this.currentTrack?.position === undefined) throw new XmaxError(Code.OPERATION_NOT_ALLOWED, 'No camera');
+      return RealtimeCamera.position(this.currentTrack.position === CameraPosition.FRONT ? CameraPosition.BACK : CameraPosition.FRONT);
+    }
+    async switchCamera(selection) {
       calls.switches++;
       this.zoomRatio = 1;
-      updatePosition(this.currentTrack, CameraPosition.BACK);
+      const position = selection.cameraPosition ?? selection.deviceId;
+      updateCameraDevice(this.currentTrack, { id: position, name: position, position, isExternal: false });
       return new MediaStream('local', this.currentTrack);
     }
   }
@@ -118,7 +129,13 @@ function managerFixture(modelName = 'x2.0-sla') {
 
     get remoteAudioVolume() { return this.volume ?? 1; }
     setRemoteAudioVolume(value) { this.volume = value; }
-    async connect(_connection, _audio, ensure) { ensure(); }
+    async connect(_connection, _audio, ensure, beforePublish) {
+      ensure();
+      if (beforePublish) await beforePublish();
+      ensure();
+      this.published = true;
+    }
+    hasLocalPublication() { return this.published === true; }
     async disconnect() { this.stopGeneration(''); this.quality.resetQuality(); }
     activateRemoteAudio() {}
     beginGeneration(task, format, context, faceRestoration, _targetSize, _padding, extraParams) {
@@ -167,20 +184,24 @@ function managerFixture(modelName = 'x2.0-sla') {
       async waitUntilRemoteFrameReady() {}
       async freezeRemoteVideo() { calls.freezes = (calls.freezes ?? 0) + 1; }
     } }
-  }, { setTimeout: callback => { timers.push(callback); return timers.length; } });
-  ({ RealtimeVideoTrack: Track, updateRealtimeVideoTrackPosition: updatePosition } = load('service/realtime/RealtimeVideoTrack.ets'));
+  }, {
+    setTimeout: (callback, ms) => { timers.set(++timerId, { callback, ms }); return timerId; },
+    clearTimeout: id => timers.delete(id)
+  });
+  ({ RealtimeVideoTrack: Track, updateRealtimeVideoTrackCameraDevice: updateCameraDevice } = load('service/realtime/RealtimeVideoTrack.ets'));
   ({ RealtimeVideoFormat: Format } = load('service/realtime/RealtimeVideoFormat.ets'));
   ({ RealtimeCameraZoom } = load('service/realtime/RealtimeCameraZoom.ets'));
   ({ RealtimeMediaStream: MediaStream } = load('service/realtime/RealtimeMediaStream.ets'));
   ({ XmaxError, XmaxErrorCode: Code } = load('foundation/errors/XmaxError.ets'));
   ({ CameraPosition } = load('foundation/media/camera/CameraPosition.ets'));
+  ({ RealtimeCamera, RealtimeMicrophone } = load('service/realtime/RealtimeCameraInputs.ets'));
   const { RealtimeContext: Context } = load('service/realtime/RealtimeContext.ets');
   const { RealtimeConnectionState: State, RealtimeReason: Reason, RealtimeReasonKind: ReasonKind } = load('service/realtime/RealtimeState.ets');
   const { XmaxRealtimeManager } = load('core/realtime/XmaxRealtimeManager.ets');
-  const { RealtimeModels } = load('service/realtime/RealtimeModel.ets');
-  const manager = new XmaxRealtimeManager({}, { model: RealtimeModels.realtime(modelName) }, {});
+  const { RealtimeConfiguration } = load('core/realtime/RealtimeConfiguration.ets');
+  const manager = new XmaxRealtimeManager({}, new RealtimeConfiguration(modelName), {});
   return { load, manager, media, stream, api, calls, timers, State, Reason, ReasonKind, Context, Format, Track, MediaStream, XmaxError, Code,
-    RealtimeCameraZoom,
+    RealtimeCameraZoom, RealtimeCamera, RealtimeMicrophone,
     rotateCamera(format) {
       const track = media.currentTrack;
       const previous = track.videoFormat;
@@ -189,11 +210,17 @@ function managerFixture(modelName = 'x2.0-sla') {
       load('service/realtime/RealtimeVideoTrack.ets').updateRealtimeVideoTrackFormat(track, next);
       return next;
     },
-    create: () => manager.createLocalCameraStream(new Format(1080, 1920, 30), CameraPosition.FRONT),
+    create: () => manager.createLocalCameraStream(new Format(1080, 1920, 30), RealtimeCamera.position(CameraPosition.FRONT)),
     holdSession() { sessionGate = deferred(); return sessionGate; },
     holdGeneration() { autoConfirm = false; },
     holdPreview() { holdPreview = true; },
-    runSwitchDelay() { assert.equal(timers.length, 1); timers.shift()(); }
+    runSwitchDelay(milliseconds = 500) {
+      const queued = [...timers].filter(([, timer]) => timer.ms === milliseconds);
+      assert.equal(queued.length, 1);
+      const [[id, timer]] = queued;
+      timers.delete(id);
+      timer.callback();
+    }
   };
 }
 
@@ -232,7 +259,7 @@ test('zoom is admitted only on a stable camera and does not restart generation',
 
 test('camera formats change only from a ready, disconnected camera and preserve its track', async () => {
   const f = managerFixture(), format = new f.Format(1408, 1408, 24, 100, 6000, 'MaintainQuality');
-  assert.equal(f.manager.currentCameraVideoFormat, undefined);
+  assert.equal(f.manager.currentCameraFormat, undefined);
   await assert.rejects(f.manager.updateCameraFormat(format), { code: 'INVALID_CONFIGURATION' });
   f.holdPreview();
   const local = await f.create();
@@ -242,23 +269,24 @@ test('camera formats change only from a ready, disconnected camera and preserve 
   assert.equal(f.manager.currentState.connectionState, f.State.READY);
   const states = [];
   f.manager.setStateListener(state => states.push(state.connectionState));
-  for (const size of f.manager.options.model.resolutionBuckets) {
+  const { RealtimeModels } = f.load('service/realtime/RealtimeModel.ets');
+  for (const size of RealtimeModels.realtime(f.manager.configuration.model).resolutionBuckets) {
     const selected = format.resized(size.width, size.height);
     await f.manager.updateCameraFormat(selected);
     assert.equal(f.media.currentTrack, local.videoTrack);
-    assert.deepEqual(f.manager.currentCameraVideoFormat, selected);
+    assert.deepEqual(f.manager.currentCameraFormat, selected);
     assert.equal(f.manager.currentState.connectionState, f.State.READY);
   }
   assert.deepEqual(f.calls.sessions, []);
   assert.deepEqual(f.calls.starts, []);
   assert.ok(states.every(state => state === f.State.READY));
   await f.manager.close();
-  assert.equal(f.manager.currentCameraVideoFormat, undefined);
+  assert.equal(f.manager.currentCameraFormat, undefined);
 
   const external = { videoFormat: format, hasAudio: false, async start() {}, async stop() {} };
   await f.manager.createExternalVideoStream(external);
   assert.equal(f.manager.currentState.connectionState, f.State.READY);
-  assert.equal(f.manager.currentCameraVideoFormat, undefined);
+  assert.equal(f.manager.currentCameraFormat, undefined);
   await assert.rejects(f.manager.updateCameraFormat(format), { code: 'INVALID_CONFIGURATION' });
   await f.manager.close();
 });
@@ -291,7 +319,7 @@ test('camera format operations exclude connect, generation, lens switches and du
   f.media.formatGate = gate;
   const pending = f.manager.updateCameraFormat(new f.Format(1408, 1408, 30));
   for (const request of [() => f.manager.connect(local),
-    () => f.manager.startGeneration(local, new f.Context('test')), () => f.manager.switchCamera(),
+    () => f.manager.startGeneration(local, new f.Context('test')), () => f.manager.toggleCamera(),
     () => f.manager.updateCameraFormat(new f.Format(1920, 1080, 30))]) {
     await assert.rejects(request(), { code: 'INVALID_CONFIGURATION' });
   }
@@ -319,7 +347,7 @@ test('camera format failures preserve READY and closing cancels pending format u
   assert.equal(closed, false);
   gate.resolve(); await close;
   assert.equal((await pending).error.code, 'CANCELLED');
-  assert.equal(f.manager.currentCameraVideoFormat, undefined);
+  assert.equal(f.manager.currentCameraFormat, undefined);
   assert.equal(f.manager.currentState.connectionState, f.State.IDLE);
   f.media.formatGate = null;
   const next = await f.create();
@@ -446,11 +474,13 @@ for (const endDuringStart of [false, true]) {
 test('default camera formats follow the manager model and reach generation signaling unchanged', async () => {
   for (const [name, width, height, fps] of [
     ['x2.0', 832, 1472, 30],
-    ['x2.0-sla', 1080, 1920, 30],
-    ['x2.2-sla', 1080, 1920, 30]
+    ['x2.1', 1080, 1920, 30],
+    ['x2.1-flash', 704, 1280, 30],
+    ['x2.2', 1080, 1920, 30],
+    ['x2.2-flash', 704, 1280, 30]
   ]) {
     const f = managerFixture(name);
-    const local = await f.manager.createLocalCameraStream(undefined, 'back');
+    const local = await f.manager.createLocalCameraStream(undefined, f.RealtimeCamera.position('back'));
     assert.deepEqual(local.videoTrack.videoFormat, new f.Format(width, height, fps));
     assert.equal(local.videoTrack.position, 'back');
     await f.manager.startGeneration(local, new f.Context('test'));
@@ -460,7 +490,7 @@ test('default camera formats follow the manager model and reach generation signa
   }
 });
 
-for (const name of ['x2.0', 'x2.0-sla']) {
+for (const name of ['x2.0', 'x2.1']) {
   test(`${name} admits image and video input and forwards optional formats to media preparation`, async () => {
     const f = managerFixture(name), calls = [];
     for (const method of ['createLocalImageStream', 'createLocalVideoStream']) {
@@ -526,7 +556,7 @@ test('one-call generation connects on demand, reuses its remote track and suppor
   const first = await f.manager.startGeneration(local, context);
   const second = await f.manager.startGeneration(local, new f.Context('updated'));
   assert.equal(second.videoTrack, first.videoTrack);
-  assert.deepEqual(f.calls.sessions, ['x2.0-sla']);
+  assert.deepEqual(f.calls.sessions, ['x2.1']);
   assert.equal(f.calls.starts.length, 1);
   assert.equal(f.calls.updates[0].context.prompt, 'updated');
   assert.equal(f.calls.starts[0].format, local.videoTrack.videoFormat);
@@ -537,7 +567,31 @@ test('one-call generation connects on demand, reuses its remote track and suppor
   const reconnected = await f.manager.connect(local);
   assert.notEqual(reconnected.videoTrack, first.videoTrack);
   assert.equal(await f.manager.startGeneration(new f.Context('explicit connection')), undefined);
-  assert.deepEqual(f.calls.sessions, ['x2.0-sla', 'x2.0-sla']);
+  assert.deepEqual(f.calls.sessions, ['x2.1', 'x2.1']);
+  await f.manager.close();
+});
+
+test('a custom model ID opens the session unchanged using X2.2 local media settings', async () => {
+  const modelId = 'service/model-experiment';
+  const f = managerFixture(modelId), local = await f.create();
+  await f.manager.startGeneration(local, new f.Context('custom model'));
+  assert.equal(f.manager.configuration.model, 'x2.2');
+  assert.deepEqual(f.calls.sessions, [modelId]);
+  assert.equal(f.calls.starts[0].format.width, 1080);
+  assert.equal(f.calls.starts[0].format.height, 1920);
+  await f.manager.close();
+});
+
+test('camera warmup delays publication in the joined room', async () => {
+  const f = managerFixture();
+  const local = await f.manager.createLocalCameraStream(undefined, undefined, undefined, undefined, undefined, 800);
+  const connecting = f.manager.connect(local);
+  await settle();
+  assert.equal(f.calls.sessions.length, 1);
+  assert.equal(f.stream.hasLocalPublication(), false);
+  f.runSwitchDelay(800);
+  await connecting;
+  assert.equal(f.stream.hasLocalPublication(), true);
   await f.manager.close();
 });
 
@@ -552,6 +606,8 @@ test('missing context and foreign stream are rejected before creating a session'
 test('disconnect while connecting waits for rollback and prevents automatic generation', async () => {
   const f = managerFixture(), local = await f.create(), gate = f.holdSession();
   const pending = outcome(f.manager.startGeneration(local, new f.Context('test')));
+  await settle();
+  assert.equal(f.calls.sessions.length, 1);
   const disconnecting = f.manager.disconnect();
   let disconnected = false;
   disconnecting.then(() => { disconnected = true; });
@@ -586,6 +642,8 @@ for (const trigger of ['CONNECTING', 'CONNECTED']) {
 test('close during connection rolls back the late session without reopening audio or generation', async () => {
   const f = managerFixture(), local = await f.create(), gate = f.holdSession();
   const pending = outcome(f.manager.startGeneration(local, new f.Context('test')));
+  await settle();
+  assert.equal(f.calls.sessions.length, 1);
   const closing = f.manager.close();
   let closed = false;
   closing.then(() => { closed = true; });
@@ -643,6 +701,8 @@ test('close upgrades a pending stop on an established connection and releases lo
 test('repeated disconnect during connection shares rollback without restoring audio early', async () => {
   const f = managerFixture(), local = await f.create(), gate = f.holdSession();
   const running = outcome(f.manager.startGeneration(local, new f.Context('test')));
+  await settle();
+  assert.equal(f.calls.sessions.length, 1);
   const disconnecting = f.manager.disconnect();
   let disconnected = false;
   disconnecting.then(() => { disconnected = true; });
@@ -779,7 +839,7 @@ test('switchCamera preserves track/session/format and restores the last generati
   await f.manager.startGeneration(local, new f.Context('first'));
   await f.manager.startGeneration(new f.Context('latest'), true);
   const oldTask = f.manager.currentState.taskId;
-  const switching = f.manager.switchCamera();
+  const switching = f.manager.toggleCamera();
   await settle();
   assert.equal(f.manager.currentState.connectionState, f.State.CONNECTED);
   assert.equal(f.calls.switches, 1);
@@ -796,10 +856,9 @@ test('switchCamera preserves track/session/format and restores the last generati
 test('stopping during the camera settling delay prevents generation from restarting', async () => {
   const f = managerFixture(), local = await f.create();
   await f.manager.startGeneration(local, new f.Context('test'));
-  const switching = outcome(f.manager.switchCamera());
+  const switching = outcome(f.manager.toggleCamera());
   await settle();
   await f.manager.disconnect();
-  f.runSwitchDelay();
   assert.equal((await switching).error.code, 'CANCELLED');
   assert.equal(f.calls.starts.length, 1);
   assert.equal(f.calls.audio.at(-1), true);
@@ -810,7 +869,7 @@ test('camera switching is rejected while generation startup is still pending', a
   await f.manager.connect(local);
   f.holdGeneration();
   const starting = outcome(f.manager.startGeneration(new f.Context('test')));
-  await assert.rejects(f.manager.switchCamera(), { code: 'INVALID_CONFIGURATION' });
+  await assert.rejects(f.manager.toggleCamera(), { code: 'INVALID_CONFIGURATION' });
   assert.equal(f.calls.switches, 0);
   await f.manager.disconnect();
   assert.equal((await starting).error.code, 'CANCELLED');
@@ -838,9 +897,9 @@ function renderFixture() {
     DefaultTrajectoryEffectRenderer: { DefaultTrajectoryEffectRenderer: class {} },
     TrajectoryOverlayView: { TrajectoryOverlayView: class {} }
   });
-  const { RealtimeVideoTrack: Track, updateRealtimeVideoTrackPosition: updatePosition } = load('service/realtime/RealtimeVideoTrack.ets');
+  const { RealtimeVideoTrack: Track, updateRealtimeVideoTrackCameraDevice: updateCameraDevice } = load('service/realtime/RealtimeVideoTrack.ets');
   const { VideoRenderBinding: Binding, VideoRenderRegistry: Registry } = load('rendering/video/VideoRenderRegistry.ets');
-  return { load, Track, updatePosition, Binding, Registry };
+  return { load, Track, updateCameraDevice, Binding, Registry };
 }
 
 test('ArkUI property copies retain opaque track identity, metadata and render/interaction bindings', () => {
@@ -854,8 +913,9 @@ test('ArkUI property copies retain opaque track identity, metadata and render/in
   TrajectoryRegistry.register(original, { submit() {} });
   assert.equal(f.Track.resolve(copy), original);
   assert.equal(copy.videoFormat, original.videoFormat);
-  f.updatePosition(original, 1);
+  f.updateCameraDevice(original, { id: 'back', name: 'Back', position: 1, isExternal: false });
   assert.equal(copy.position, 1);
+  assert.equal(copy.cameraDevice.id, 'back');
   assert.equal(f.Registry.libraryName(copy), 'rtc');
   assert.equal(f.Registry.libraryName(another), '');
   assert.equal(TrajectoryRegistry.binding(copy), TrajectoryRegistry.binding(original));
@@ -974,7 +1034,7 @@ test('composite view resets on replacement/nil and ignores a removed remote view
 
 test('camera controller uses CameraKit external frames and preserves its track when switching', async () => {
   const calls = [];
-  const cameraKit = createCameraKitFixture(calls);
+  const cameraKit = createCameraKitFixture(calls, { autoFrameOnSwitch: false });
   const load = loadEts({ ...platform,
     '@kit.CameraKit': cameraKit.kit,
     CameraFrameOutput: cameraKit.frameOutput,
@@ -994,10 +1054,10 @@ test('camera controller uses CameraKit external frames and preserves its track w
   }, {
     setVideoEncoderConfig() {}, pushLocalVideoFrame(frame) { pushedFrames.push(frame); }
   }, new (load('service/media/MediaService.ets').MediaService)(
-    load('service/realtime/RealtimeModel.ets').RealtimeModels.realtime('x2.0-sla')));
+    'x2.1'));
   let readyCount = 0;
   camera.setPreviewReadyListener(() => readyCount++);
-  const local = await camera.createLocalCameraStream(new RealtimeVideoFormat(1080, 1920, 30), CameraPosition.FRONT);
+  const local = await camera.createLocalCameraStream(new RealtimeVideoFormat(1080, 1920, 30), cameraConfiguration(load));
   assert.ok(calls.some(call => call[0] === 'external-video'));
   assert.deepEqual(calls.find(call => call[0] === 'camera-frame-output'),
     ['camera-frame-output', 1920, 1440]);
@@ -1011,15 +1071,19 @@ test('camera controller uses CameraKit external frames and preserves its track w
   assert.equal(readyCount, 0);
   VideoRenderRegistry.attach(local.videoTrack, 'local-view', 'fill', () => {}, () => {});
   assert.equal(readyCount, 1);
-  const switched = await camera.switchCamera();
-  assert.equal(switched.videoTrack, local.videoTrack);
-  assert.equal(switched.videoTrack.position, CameraPosition.BACK);
+  const switching = camera.switchCamera(camera.toggleTarget());
+  await settle();
+  assert.equal(local.videoTrack.position, CameraPosition.FRONT);
   assert.equal(calls.filter(call => call[0] === 'camera').length, 2);
   assert.ok(calls.some(call => call[0] === 'camera-close' && call[1] === 'front'));
   cameraKit.emit({ timestampUs: 456 }, 0);
   assert.deepEqual(pushedFrames, [frame]);
   const switchedFrame = { timestampUs: 789 };
   cameraKit.emit(switchedFrame, 1);
+  const switched = await switching;
+  assert.equal(switched.videoTrack, local.videoTrack);
+  assert.equal(switched.videoTrack.position, CameraPosition.BACK);
+  assert.equal(switched.videoTrack.cameraDevice.id, 'back');
   assert.deepEqual(pushedFrames, [frame, switchedFrame]);
   assert.equal(readyCount, 2);
   await camera.stopLocalCameraStream();
@@ -1051,11 +1115,11 @@ test('camera capture falls back to the largest compatible 4:3 profile when 16:9 
   }, {
     setVideoEncoderConfig() {}, pushLocalVideoFrame() {}
   }, new (load('service/media/MediaService.ets').MediaService)(
-    load('service/realtime/RealtimeModel.ets').RealtimeModels.realtime('x2.0-sla')));
+    'x2.1'));
 
   await camera.createLocalCameraStream(
     new RealtimeVideoFormat(1080, 1920, 30),
-    CameraPosition.FRONT
+    cameraConfiguration(load)
   );
 
   assert.deepEqual(calls.filter(call => call[0] === 'camera-frame-output'), [
@@ -1120,9 +1184,9 @@ function cameraFailureFixture(options = {}, rtcError) {
     bindLocalVideo() {}, unbindLocalVideo() {}
   }, { setVideoEncoderConfig() {}, pushLocalVideoFrame() {} },
   new (load('service/media/MediaService.ets').MediaService)(
-    load('service/realtime/RealtimeModel.ets').RealtimeModels.realtime('x2.0-sla')));
+    'x2.1'));
   return { camera, calls, start: () => camera.createLocalCameraStream(
-    new RealtimeVideoFormat(1080, 1920, 30), CameraPosition.FRONT) };
+    new RealtimeVideoFormat(1080, 1920, 30), cameraConfiguration(load)) };
 }
 
 test('camera rejects genuinely unsupported frame rates as media errors and releases each session', async () => {
@@ -1178,7 +1242,7 @@ test('camera missing capabilities and invalid lifecycle have the appropriate err
     assert.equal(f.camera.currentTrack, null);
   }
   const f = cameraFailureFixture();
-  await assert.rejects(f.camera.switchCamera(), { code: 'INVALID_CONFIGURATION' });
+  assert.throws(() => f.camera.toggleTarget(), { code: 'OPERATION_NOT_ALLOWED' });
 });
 
 test('camera setup preserves errors originating in RTC', async () => {
@@ -1262,7 +1326,7 @@ test('close releases an external source through the normal media cleanup path', 
   assert.equal(f.manager.currentState.connectionState, f.State.IDLE);
 });
 
-function exampleFixture(modelName = 'x2.0-sla') {
+function exampleFixture(modelName = 'x2.1') {
   const f = managerFixture(modelName);
   const { RealtimeCameraRatio: Ratio } = f.load('service/realtime/RealtimeCameraRatio.ets');
   const recorders = [];
@@ -1272,18 +1336,19 @@ function exampleFixture(modelName = 'x2.0-sla') {
     '@xmax/sdk': {
       CameraPosition: { FRONT: 'front' }, RealtimeConnectionState: f.State,
       RealtimeCameraRatio: Ratio,
-      RealtimeCameraZoom: f.RealtimeCameraZoom,
+      RealtimeCameraZoom: f.RealtimeCameraZoom, RealtimeCamera: f.RealtimeCamera, RealtimeMicrophone: f.RealtimeMicrophone,
       LocalVideoPlaybackState: f.load('service/realtime/LocalVideoPlaybackState.ets').LocalVideoPlaybackState,
       RealtimeReasonKind: f.ReasonKind,
       RealtimeContext: f.Context, RealtimeMediaStream: f.MediaStream, RealtimeVideoFormat: f.Format,
       XmaxLoggerOption: { ALL: 3 },
       XmaxEnvironment: { CHINA: 'china', GLOBAL: 'global' },
       VideoContentMode: { FIT: 'fit', FILL: 'fill' },
-      RealtimeConfiguration: class {}, RealtimeModels: { realtime() {} }, XmaxConfiguration: class {},
+      RealtimeConfiguration: f.load('core/realtime/RealtimeConfiguration.ets').RealtimeConfiguration,
+      RealtimeModels: f.load('service/realtime/RealtimeModel.ets').RealtimeModels, XmaxConfiguration: class {},
       XmaxClient: class { createRealtimeManager() { return nextManager; } }
     },
     XLabConfiguration: { XLabConfiguration: { currentApiKey: () => 'test-only' } },
-    XLabModelSelection: { XLabModelSelection: { current: () => 'x2.0-sla' } },
+    XLabModelSelection: { XLabModelSelection: { current: () => modelName } },
     ReferenceDataSource: { ReferenceDataSource: { categories: () => [] } },
     RealtimeFileVideoSource: { RealtimeFileVideoSource: class {
       static async create() { throw new Error('Stub external file decoding for this test'); }
@@ -1344,6 +1409,17 @@ test('XLab sends the selected camera ratio to the SDK and preserves fps and enco
   await vm.disconnect();
   assert.deepEqual(vm.state.supportedCameraRatios, []);
   assert.equal(vm.state.cameraVideoFormat, undefined);
+});
+
+test('XLab shows canonical Flash ratios and lets the SDK resolve aligned dimensions', async () => {
+  const f = exampleFixture('x2.2-flash'), vm = f.viewModel;
+  await vm.connect({}); await settle();
+  assert.deepEqual(vm.state.supportedCameraRatios, ['9:16', '16:9', '1:1', '4:3', '3:4']);
+  assert.equal(vm.state.currentCameraRatio, f.Ratio.RATIO_9_16);
+  await vm.updateCameraRatio(f.Ratio.RATIO_16_9);
+  assert.equal(vm.state.currentCameraRatio, f.Ratio.RATIO_16_9);
+  assert.deepEqual([vm.state.cameraVideoFormat.width, vm.state.cameraVideoFormat.height], [1280, 704]);
+  await vm.disconnect();
 });
 
 test('XLab camera preview fills only exact 9:16 formats while keeping the same track', async () => {
@@ -1736,7 +1812,7 @@ test('XLab resets paused video when replacing the file and detaches callback on 
 });
 
 test('XLab uses model camera defaults for both models without an interpolation size override', async () => {
-  for (const [name, width, height, fps] of [['x2.0', 832, 1472, 30], ['x2.0-sla', 1080, 1920, 30]]) {
+  for (const [name, width, height, fps] of [['x2.0', 832, 1472, 30], ['x2.1', 1080, 1920, 30]]) {
     const f = exampleFixture(name);
     await f.viewModel.connect({});
     await settle();
@@ -2436,7 +2512,6 @@ test('camera applies oriented output before connect and rejects queued frames fr
   const { CameraController } = load('media/camera/CameraController.ets');
   const { RealtimeVideoFormat: Format } = load('service/realtime/RealtimeVideoFormat.ets');
   const { MediaService } = load('service/media/MediaService.ets');
-  const { RealtimeModels } = load('service/realtime/RealtimeModel.ets');
   const { VideoRenderRegistry: Registry } = load('rendering/video/VideoRenderRegistry.ets');
   const camera = new CameraController({}, {
     useExternalVideoSource() {}, configureLocalVideoMirror() {}, renderLibraryName: () => 'rtc',
@@ -2444,9 +2519,9 @@ test('camera applies oriented output before connect and rejects queued frames fr
   }, {
     setVideoEncoderConfig: format => events.push(['encode', format.width, format.height]),
     pushLocalVideoFrame: frame => events.push(['push', frame.format.width, frame.format.height])
-  }, new MediaService(RealtimeModels.realtime('x2.0-sla')), error => errors.push(error),
+  }, new MediaService('x2.1'), error => errors.push(error),
   format => events.push(['signal', format.width, format.height]));
-  const local = await camera.createLocalCameraStream(new Format(1080, 1920, 30), 'front');
+  const local = await camera.createLocalCameraStream(new Format(1080, 1920, 30), cameraConfiguration(load));
   try {
     assert.deepEqual(local.videoTrack.videoFormat, { width: 1920, height: 1080, fps: 30 });
     const observed = [];
@@ -2525,6 +2600,7 @@ for (const source of ['Camera', 'Image', 'Video']) {
     const f = managerFixture(), states = [];
     const original = new f.XmaxError(f.Code.MEDIA_ERROR, 'preparation failed', 123, 403);
     const method = `createLocal${source}Stream`;
+    const input = source === 'Camera' ? undefined : 'input';
     f.media[method] = async () => { throw original; };
     let retry, preparing = false;
     f.manager.setStateListener(state => {
@@ -2535,10 +2611,10 @@ for (const source of ['Camera', 'Image', 'Video']) {
           f.media.currentTrack = new f.Track('local', new f.Format(1024, 1920, 30), 'front');
           return new f.MediaStream('local', f.media.currentTrack);
         };
-        retry = f.manager[method]('input');
+        retry = f.manager[method](input);
       }
     });
-    await assert.rejects(f.manager[method]('input'), error => error === original);
+    await assert.rejects(f.manager[method](input), error => error === original);
     await retry;
     assert.deepEqual(states.map(state => state.connectionState), [
       f.State.IDLE, f.State.PREPARING, f.State.IDLE, f.State.PREPARING, f.State.READY
@@ -2557,7 +2633,8 @@ for (const source of ['Camera', 'Image', 'Video']) {
     const original = new f.XmaxError(f.Code.RTC_ERROR, 'volume configuration failed');
     f.stream.setRemoteAudioVolume = () => { throw original; };
     f.manager.setStateListener(state => states.push(state));
-    await assert.rejects(f.manager[`createLocal${source}Stream`]('input'), error => error === original);
+    const input = source === 'Camera' ? undefined : 'input';
+    await assert.rejects(f.manager[`createLocal${source}Stream`](input), error => error === original);
     assert.deepEqual(states.map(state => state.connectionState), [
       f.State.IDLE, f.State.PREPARING, f.State.DISCONNECTING, f.State.IDLE
     ]);
@@ -2690,7 +2767,7 @@ test('volume getters expose saved values and source creation selects the remote 
     assert.equal(f.manager.localAudioVolume, 0.23);
     if (method === 'createLocalCameraStream') {
       await f.manager.setRemoteAudioVolume(0.4);
-      await f.manager.switchCamera();
+      await f.manager.toggleCamera();
       assert.equal(f.manager.remoteAudioVolume, 0.4);
     }
     await f.manager.close();
@@ -2803,7 +2880,7 @@ test('disconnect with a reason does not interrupt unconnected local creation or 
 test('disconnect cancels an active camera switch even while the public state is READY', async () => {
   const f = managerFixture(), local = await f.create(), gate = deferred();
   f.media.switchCamera = async () => { await gate.promise; return local; };
-  const switching = outcome(f.manager.switchCamera());
+  const switching = outcome(f.manager.toggleCamera());
   const disconnecting = f.manager.disconnect(f.Reason.ORIENTATION_CHANGED);
   assert.equal(f.manager.currentState.connectionState, f.State.DISCONNECTING);
   gate.resolve();
@@ -2849,10 +2926,10 @@ test('a local media failure during explicit disconnect still releases media and 
 function enableMicrophoneFixture(f) {
   const events = [];
   const create = f.media.createLocalCameraStream.bind(f.media);
-  f.media.createLocalCameraStream = async (format, position, useMicrophone) => {
-    f.media.hasAudio = useMicrophone;
-    events.push(['prepare', useMicrophone]);
-    return create(format, position);
+  f.media.createLocalCameraStream = async (format, configuration) => {
+    f.media.hasAudio = configuration.microphone.isEnabled;
+    events.push(['prepare', configuration.microphone.isEnabled]);
+    return create(format, configuration);
   };
   f.media.startMicrophoneCapture = () => { events.push(['start']); f.media.capturing = true; };
   f.media.stopMicrophoneCapture = () => { events.push(['stop']); f.media.capturing = false; };
@@ -2867,7 +2944,7 @@ function enableMicrophoneFixture(f) {
 
 test('camera useMicrophone reaches connection audio publication and stops on disconnect/restarts on reconnect', async () => {
   const f = managerFixture(), events = enableMicrophoneFixture(f);
-  const local = await f.manager.createLocalCameraStream(undefined, undefined, true);
+  const local = await f.manager.createLocalCameraStream(undefined, undefined, f.RealtimeMicrophone.SYSTEM_DEFAULT);
   assert.deepEqual(events, [['prepare', true]]);
   await f.manager.startGeneration(local, new f.Context('first'));
   assert.deepEqual(events, [['prepare', true], ['start'], ['connect', true]]);
@@ -2883,7 +2960,7 @@ test('camera useMicrophone reaches connection audio publication and stops on dis
 test('microphone start failure rejects connection with the original error and stops partial capture', async () => {
   const f = managerFixture();
   enableMicrophoneFixture(f);
-  const local = await f.manager.createLocalCameraStream(undefined, undefined, true);
+  const local = await f.manager.createLocalCameraStream(undefined, undefined, f.RealtimeMicrophone.SYSTEM_DEFAULT);
   const original = new f.XmaxError(f.Code.RTC_ERROR, 'microphone startup failed');
   f.media.startMicrophoneCapture = () => { f.media.capturing = true; throw original; };
   await assert.rejects(f.manager.startGeneration(local, new f.Context('test')), error => error === original);
@@ -2898,7 +2975,7 @@ for (const action of ['disconnect', 'close', 'failure']) {
   test(`microphone stops when a pending connection ends with ${action}`, async () => {
     const f = managerFixture();
     enableMicrophoneFixture(f);
-    const local = await f.manager.createLocalCameraStream(undefined, undefined, true);
+    const local = await f.manager.createLocalCameraStream(undefined, undefined, f.RealtimeMicrophone.SYSTEM_DEFAULT);
     const gate = f.holdSession();
     const running = outcome(f.manager.startGeneration(local, new f.Context('test')));
     await settle();

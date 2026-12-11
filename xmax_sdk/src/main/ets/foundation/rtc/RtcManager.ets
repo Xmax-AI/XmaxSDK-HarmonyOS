@@ -537,14 +537,16 @@ export class RtcManager implements RtcManaging {
   }
 
   /**
-   * Updates mirroring for the camera position.
+   * Updates local video mirroring.
    *
-   * @param position The current camera position.
+   * @param position The camera position, when available.
+   * @param mirror The override for the camera's default mirror.
    */
   configureLocalVideoMirror(
-    position: CameraPosition
+    position: CameraPosition | undefined,
+    mirror?: boolean
   ): void {
-    this.localVideoMirrorType = RtcVideoConverter.convertMirrorType(position);
+    this.localVideoMirrorType = RtcVideoConverter.convertMirrorType(position, mirror);
     if (this.engine !== null) {
       this.checkResult(
         this.engine.setLocalVideoMirrorType(this.localVideoMirrorType),

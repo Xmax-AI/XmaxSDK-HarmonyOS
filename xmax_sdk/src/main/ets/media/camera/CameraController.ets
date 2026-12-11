@@ -19,6 +19,7 @@ import {
 } from '../../foundation/errors/XmaxError';
 import { XmaxLogger } from '../../foundation/logging/XmaxLogger';
 import { CameraPosition } from '../../foundation/media/camera/CameraPosition';
+import { CameraDevice, describeCameraDevice } from '../../foundation/media/MediaDevices';
 import { PermissionManager } from '../../foundation/permissions/PermissionManager';
 import { PermissionManaging } from '../../foundation/permissions/PermissionManaging';
 import { RtcManaging } from '../../foundation/rtc/RtcManaging';
@@ -35,15 +36,19 @@ import { MediaServicing } from '../../service/media/MediaServicing';
 import { CameraPreviewReadyHandler } from './CameraPreviewReadyHandler';
 import { RealtimeMediaStream } from '../../service/realtime/RealtimeMediaStream';
 import { RealtimeCameraZoom } from '../../service/realtime/RealtimeCameraZoom';
+import { RealtimeCamera, RealtimeMicrophone } from '../../service/realtime/RealtimeCameraInputs';
+import { RealtimeCameraRotation } from '../../service/realtime/RealtimeCameraRotation';
 import { RealtimeVideoFormat } from '../../service/realtime/RealtimeVideoFormat';
 import {
   RealtimeVideoTrack,
   updateRealtimeVideoTrackFormat,
-  updateRealtimeVideoTrackPosition
+  updateRealtimeVideoTrackCameraDevice
 } from '../../service/realtime/RealtimeVideoTrack';
 import { StreamControlling } from '../../stream/StreamControlling';
 import { StreamId } from '../../stream/StreamId';
 import { CameraFrameOutput } from './CameraFrameOutput';
+import { CameraInputConfiguration } from './CameraInputConfiguration';
+import { CameraMicrophoneCapture } from './CameraMicrophoneCapture';
 
 const MAXIMUM_CAPTURE_WIDTH: number = 1920;
 const MAXIMUM_CAPTURE_HEIGHT: number = 1440;
@@ -54,7 +59,7 @@ interface FirstCameraFrameWait {
   readonly timer: number;
   readonly resolve: () => void;
   readonly reject: (error: XmaxError) => void;
-  encoderFormat: RealtimeVideoFormat;
+  encoderFormat?: RealtimeVideoFormat;
 }
 
 /** Captures raw CameraKit frames for external RTC video input. */
@@ -113,13 +118,16 @@ export class CameraController {
   // Audio and orientation configuration
 
   /** Whether the camera source enables microphone capture on connection. */
-  private storedUseMicrophone: boolean = false;
+  private microphone: RealtimeMicrophone = RealtimeMicrophone.DISABLED;
 
-  /** Whether capture output follows display orientation. */
-  private observeDisplayChange: boolean = true;
+  private readonly microphoneCapture: CameraMicrophoneCapture;
 
-  /** Whether the caller selected a fixed framing ratio. */
+  /** The selected device and output settings of the active camera source. */
+  private activeDevice: camera.CameraDevice | null = null;
   private fixedFraming: boolean = false;
+  private rotation: RealtimeCameraRotation = RealtimeCameraRotation.ROTATION_0;
+  private mirror?: boolean;
+  private cameraWarmupMs: number = 0;
 
   /** Whether RTC microphone capture needs to be stopped during cleanup. */
   private isMicrophoneCapturing: boolean = false;
@@ -128,6 +136,7 @@ export class CameraController {
 
   /** The revision rejecting obsolete camera capture callbacks. */
   private captureGeneration: number = 0;
+  private stopping: boolean = false;
 
   // Preview readiness conditions and notification
 
@@ -137,7 +146,7 @@ export class CameraController {
   /** Whether a valid camera frame has arrived for this source. */
   private hasCapturedFrame: boolean = false;
 
-  /** The update waiting for its first frame. */
+  /** The first usable frame awaited during a lens change. */
   private firstFrameWait: FirstCameraFrameWait | null = null;
 
   /** Whether a preview view is bound to the camera track. */
@@ -173,6 +182,7 @@ export class CameraController {
     this.mediaService = mediaService;
     this.streamController = streamController;
     this.errorListener = errorListener;
+    this.microphoneCapture = new CameraMicrophoneCapture(rtcManager, streamController, errorListener);
     this.formatListener = formatListener;
   }
 
@@ -183,7 +193,11 @@ export class CameraController {
 
   /** Whether the camera is configured to capture microphone audio while connected. */
   get useMicrophone(): boolean {
-    return this.activeTrack !== null && this.storedUseMicrophone;
+    return this.activeTrack !== null && this.microphone.isEnabled;
+  }
+
+  get warmupMs(): number {
+    return this.activeTrack === null ? 0 : this.cameraWarmupMs;
   }
 
   /**
@@ -202,17 +216,13 @@ export class CameraController {
    * Creates and starts a local CameraKit stream.
    *
    * @param videoFormat The media output or transport format.
-   * @param position The active camera position.
-   * @param useMicrophone Whether to capture and publish microphone audio.
-   * @param observeDisplayChange Whether output format follows display orientation.
+   * @param configuration The capture devices and camera output settings.
    *
    * @returns The local stream for connection, generation, or display.
    */
   async createLocalCameraStream(
     videoFormat: RealtimeVideoFormat,
-    position: CameraPosition,
-    useMicrophone: boolean = false,
-    observeDisplayChange: boolean = true
+    configuration: CameraInputConfiguration
   ): Promise<RealtimeMediaStream> {
     if (this.activeTrack !== null || this.captureSession !== null) {
       throw new XmaxError(
@@ -221,11 +231,10 @@ export class CameraController {
       );
     }
 
+    this.stopping = false;
     return this.createStream(
       videoFormat,
-      position,
-      useMicrophone,
-      observeDisplayChange
+      configuration
     );
   }
 
@@ -239,10 +248,20 @@ export class CameraController {
     const output = this.frameOutput;
     if (track !== null && format !== undefined && output !== null) {
       output.updateOrientation();
-      if (this.firstFrameWait === null) {
+      if (this.firstFrameWait?.encoderFormat === undefined) {
         this.synchronizeVideoFormat(track, output.currentVideoFormat ?? format);
       }
     }
+  }
+
+  /** Applies a correction to subsequent frames of the current capture. */
+  setRotation(rotation: RealtimeCameraRotation): void {
+    const output: CameraFrameOutput | null = this.frameOutput;
+    if (this.activeTrack === null || output === null || this.captureSession === null) {
+      throw new XmaxError(XmaxErrorCode.OPERATION_NOT_ALLOWED, 'Local camera preview is not started');
+    }
+    output.setRotation(rotation);
+    this.rotation = rotation;
   }
 
   /** Reads the zoom capability and applied multiplier of the current capture session. */
@@ -331,28 +350,28 @@ export class CameraController {
       output.configure(
         resolved,
         CAMERA_CAPTURE_FRAME_RATE,
-        this.observeDisplayChange,
         true,
-        nextFixedFraming
+        true,
+        nextFixedFraming,
+        this.rotation
       );
       this.streamController.setVideoEncoderConfig(resolved);
       const firstFrame: Promise<void> = this.waitForFirstFrame(resolved);
       this.acceptsFrames = true;
       await firstFrame;
-      if (generation !== this.captureGeneration) {
-        throw new XmaxError(XmaxErrorCode.CANCELLED, 'Camera capture was stopped');
-      }
+      this.ensureCaptureActive();
       this.fixedFraming = nextFixedFraming;
     } catch (error) {
-      if (generation === this.captureGeneration) {
+      if (!this.stopping && generation === this.captureGeneration) {
         this.acceptsFrames = false;
         try {
           output.configure(
             previous,
             CAMERA_CAPTURE_FRAME_RATE,
-            this.observeDisplayChange,
             true,
-            this.fixedFraming
+            true,
+            this.fixedFraming,
+            this.rotation
           );
           this.streamController.setVideoEncoderConfig(previous);
           if (!this.sameVideoFormat(track.videoFormat, previous)) {
@@ -372,27 +391,76 @@ export class CameraController {
     );
   }
 
-  /** Starts internal RTC microphone capture on connection without local playback. */
-  startMicrophoneCapture(): void {
+  /** Starts microphone capture when the connection needs local audio. */
+  async startMicrophoneCapture(): Promise<void> {
     if (!this.useMicrophone || this.isMicrophoneCapturing) {
       return;
     }
     // Connection cleanup must stop any opened device even if startup fails.
     this.isMicrophoneCapturing = true;
-    this.rtcManager.startMicrophoneCapture();
+    const deviceId: string | undefined = this.microphone.deviceId;
+    if (deviceId === undefined) {
+      this.rtcManager.startMicrophoneCapture();
+    } else {
+      await this.microphoneCapture.start(deviceId);
+    }
   }
 
   /**
    * Stops capture while retaining reconnection settings; keep the marker on failure so cleanup can
    * retry.
    */
-  stopMicrophoneCapture(): void {
+  async stopMicrophoneCapture(): Promise<void> {
     if (!this.isMicrophoneCapturing) {
       return;
     }
 
+    if (this.microphone.deviceId === undefined) {
+      this.stopSystemMicrophone();
+    } else {
+      await this.microphoneCapture.stop();
+      this.isMicrophoneCapturing = false;
+    }
+  }
+
+  private stopSystemMicrophone(): void {
     this.rtcManager.stopMicrophoneCapture();
     this.isMicrophoneCapturing = false;
+  }
+
+  /** Changes the selected input and restores the previous capture if the switch fails. */
+  async switchMicrophone(deviceId?: string): Promise<void> {
+    if (!this.useMicrophone) {
+      throw new XmaxError(XmaxErrorCode.OPERATION_NOT_ALLOWED, 'The camera stream has no enabled microphone');
+    }
+    const next: RealtimeMicrophone = deviceId === undefined ?
+      RealtimeMicrophone.SYSTEM_DEFAULT : RealtimeMicrophone.device(deviceId);
+    if (this.microphone.deviceId === next.deviceId) {
+      return;
+    }
+    if (deviceId !== undefined) {
+      CameraMicrophoneCapture.validateDevice(deviceId);
+    }
+
+    const previous: RealtimeMicrophone = this.microphone;
+    if (!this.isMicrophoneCapturing) {
+      this.microphone = next;
+      return;
+    }
+    await this.stopMicrophoneCapture();
+    this.microphone = next;
+    try {
+      await this.startMicrophoneCapture();
+    } catch (error) {
+      try {
+        await this.stopMicrophoneCapture();
+        this.microphone = previous;
+        await this.startMicrophoneCapture();
+      } catch (restoreError) {
+        this.errorListener(XmaxError.from(restoreError));
+      }
+      throw XmaxError.from(error);
+    }
   }
 
   /** Stops CameraKit capture and releases preview bindings. */
@@ -400,7 +468,13 @@ export class CameraController {
     const track: RealtimeVideoTrack | null = this.activeTrack;
     this.prepareForStop();
     this.activeTrack = null;
-    this.storedUseMicrophone = false;
+    this.activeDevice = null;
+    try {
+      await this.stopMicrophoneCapture();
+    } catch (error) {
+      this.logResourceError('停止麦克风采集 (Stop Microphone Capture)', error);
+    }
+    this.microphone = RealtimeMicrophone.DISABLED;
 
     if (track !== null) {
       VideoRenderRegistry.unregister(track);
@@ -412,8 +486,12 @@ export class CameraController {
 
   /** Stops the microphone, blocks camera output, and detaches preview immediately. */
   prepareForStop(): void {
+    this.stopping = true;
+    this.microphoneCapture.suspend();
     try {
-      this.stopMicrophoneCapture();
+      if (this.isMicrophoneCapturing && this.microphone.deviceId === undefined) {
+        this.stopSystemMicrophone();
+      }
     } catch (error) {
       this.logResourceError(
         '停止麦克风采集 (Stop Microphone Capture)',
@@ -439,117 +517,104 @@ export class CameraController {
     }
   }
 
-  /**
-   * Switches between front and rear CameraKit cameras.
-   *
-   * @returns The local stream for connection, generation, or display.
-   */
-  async switchCamera(): Promise<RealtimeMediaStream> {
-    const currentTrack: RealtimeVideoTrack | null = this.activeTrack;
-    const videoFormat: RealtimeVideoFormat | undefined = currentTrack?.videoFormat;
-    const position: CameraPosition | undefined = currentTrack?.position;
-    if (currentTrack === null || videoFormat === undefined || position === undefined ||
-      this.captureSession === null) {
-      throw new XmaxError(
-        XmaxErrorCode.INVALID_CONFIGURATION,
-        'Local camera preview is not started'
-      );
+  /** Resolves the other built-in camera before the current task is stopped. */
+  toggleTarget(): RealtimeCamera {
+    const current: CameraDevice | undefined = this.activeTrack?.cameraDevice;
+    if (current === undefined || current.isExternal || current.position === undefined) {
+      throw new XmaxError(XmaxErrorCode.OPERATION_NOT_ALLOWED, 'Toggling requires a built-in front or rear camera');
+    }
+    const position: camera.CameraPosition = current.position === CameraPosition.FRONT ?
+      camera.CameraPosition.CAMERA_POSITION_BACK : camera.CameraPosition.CAMERA_POSITION_FRONT;
+    const device: camera.CameraDevice | undefined = this.platformManager.getSupportedCameras()
+      .find((candidate: camera.CameraDevice): boolean =>
+        candidate.cameraPosition === position && !describeCameraDevice(candidate).isExternal);
+    if (device === undefined) {
+      throw new XmaxError(XmaxErrorCode.OPERATION_NOT_ALLOWED, 'The other built-in camera is unavailable');
+    }
+    return RealtimeCamera.device(device.cameraId);
+  }
+
+  /** Switches to a selected camera in place and verifies its first frame. */
+  async switchCamera(selection: RealtimeCamera): Promise<RealtimeMediaStream> {
+    const track: RealtimeVideoTrack | null = this.activeTrack;
+    const videoFormat: RealtimeVideoFormat | undefined = track?.videoFormat;
+    const previous: camera.CameraDevice | null = this.activeDevice;
+    if (track === null || videoFormat === undefined || previous === null || this.captureSession === null) {
+      throw new XmaxError(XmaxErrorCode.OPERATION_NOT_ALLOWED, 'Local camera preview is not started');
     }
 
-    const nextPosition: CameraPosition = position === CameraPosition.FRONT ?
-      CameraPosition.BACK : CameraPosition.FRONT;
+    const device: camera.CameraDevice = this.selectCamera(selection);
+    if (device.cameraId === previous.cameraId) {
+      return new RealtimeMediaStream(StreamId.LOCAL, track);
+    }
 
     this.acceptsFrames = false;
     this.resetPreviewReadiness();
     await this.releaseCamera();
 
     try {
-      this.rtcManager.configureLocalVideoMirror(nextPosition);
+      this.ensureCaptureActive();
+      const description: CameraDevice = describeCameraDevice(device);
+      this.rtcManager.configureLocalVideoMirror(description.position, this.mirror);
       this.acceptsFrames = true;
-      await this.startCamera(
-        videoFormat,
-        nextPosition
-      );
+      await this.startCamera(videoFormat, device);
+      await this.waitForFirstFrame();
+      this.ensureCaptureActive();
 
-      this.synchronizeVideoFormat(
-        currentTrack,
-        this.frameOutput?.currentVideoFormat ?? videoFormat
-      );
-      updateRealtimeVideoTrackPosition(
-        currentTrack,
-        nextPosition
-      );
-
-      return new RealtimeMediaStream(
-        StreamId.LOCAL,
-        currentTrack
-      );
+      this.synchronizeVideoFormat(track, this.frameOutput?.currentVideoFormat ?? videoFormat);
+      this.activeDevice = device;
+      updateRealtimeVideoTrackCameraDevice(track, description);
+      return new RealtimeMediaStream(StreamId.LOCAL, track);
     } catch (error) {
       this.acceptsFrames = false;
       await this.releaseCamera();
-      await this.restoreCameraAfterFailedSwitch(
-        videoFormat,
-        position
-      );
-
-      throw XmaxError.from(error);
+      const failure: XmaxError = XmaxError.from(error);
+      if (!this.stopping) {
+        await this.restoreCameraAfterFailedSwitch(videoFormat, previous);
+      }
+      throw failure;
     }
   }
 
-  /**
-   * Checks permissions, configures external input, starts CameraKit, and registers preview.
-   *
-   * @param videoFormat The media output or transport format.
-   * @param position The active camera position.
-   * @param useMicrophone Whether to capture and publish microphone audio.
-   * @param observeDisplayChange Whether output format follows display orientation.
-   *
-   * @returns The local stream for connection, generation, or display.
-   */
+  /** Checks permissions, starts CameraKit, and registers the local preview. */
   private async createStream(
     videoFormat: RealtimeVideoFormat,
-    position: CameraPosition,
-    useMicrophone: boolean = false,
-    observeDisplayChange: boolean = true
+    configuration: CameraInputConfiguration
   ): Promise<RealtimeMediaStream> {
     const resolvedFormat: RealtimeVideoFormat = this.resolveVideoFormat(videoFormat);
-    const track = new RealtimeVideoTrack(
-      'video0',
-      resolvedFormat,
-      position
-    );
-    this.observeDisplayChange = observeDisplayChange;
-    this.fixedFraming = false;
+    if (configuration.microphone.deviceId !== undefined) {
+      CameraMicrophoneCapture.validateDevice(configuration.microphone.deviceId);
+    }
+    await this.permissionManager.ensureCameraPermission();
+    if (configuration.microphone.isEnabled) {
+      await this.permissionManager.ensureMicrophonePermission();
+    }
+
+    this.ensureCaptureActive();
+    const device: camera.CameraDevice = this.selectCamera(configuration.camera);
+    const description: CameraDevice = describeCameraDevice(device);
+    const track = new RealtimeVideoTrack('video0', resolvedFormat, description.position);
+    this.rotation = configuration.rotation;
+    this.mirror = configuration.mirror;
+    this.fixedFraming = configuration.fixedFraming;
 
     try {
-      await this.permissionManager.ensureCameraPermission();
-      if (useMicrophone) {
-        await this.permissionManager.ensureMicrophonePermission();
-      }
-
       this.streamController.setVideoEncoderConfig(resolvedFormat);
       this.rtcManager.useExternalVideoSource();
-      this.rtcManager.configureLocalVideoMirror(position);
+      this.rtcManager.configureLocalVideoMirror(description.position, this.mirror);
 
       this.acceptsFrames = true;
-      await this.startCamera(
-        resolvedFormat,
-        position
-      );
-      this.synchronizeVideoFormat(
-        track,
-        this.frameOutput?.currentVideoFormat ?? resolvedFormat
-      );
+      await this.startCamera(resolvedFormat, device);
+      this.ensureCaptureActive();
+      this.synchronizeVideoFormat(track, this.frameOutput?.currentVideoFormat ?? resolvedFormat);
+      updateRealtimeVideoTrackCameraDevice(track, description);
 
       VideoRenderRegistry.register(
         track,
         new VideoRenderBinding(
           this.rtcManager.renderLibraryName(),
           (viewId: string, contentMode: VideoContentMode): void => {
-            this.rtcManager.bindLocalVideo(
-              viewId,
-              contentMode
-            );
+            this.rtcManager.bindLocalVideo(viewId, contentMode);
             this.hasBoundPreview = true;
             this.notifyPreviewReadyIfNeeded();
           },
@@ -562,17 +627,14 @@ export class CameraController {
       );
 
       this.activeTrack = track;
-      this.storedUseMicrophone = useMicrophone;
-
-      return new RealtimeMediaStream(
-        StreamId.LOCAL,
-        track
-      );
+      this.activeDevice = device;
+      this.microphone = configuration.microphone;
+      this.cameraWarmupMs = configuration.warmupMs;
+      return new RealtimeMediaStream(StreamId.LOCAL, track);
     } catch (error) {
       this.acceptsFrames = false;
       VideoRenderRegistry.unregister(track);
       await this.releaseCamera();
-
       throw XmaxError.from(error);
     }
   }
@@ -581,11 +643,11 @@ export class CameraController {
    * Creates a CameraKit session bound to a native ImageReceiver Surface.
    *
    * @param videoFormat The media output or transport format.
-   * @param position The active camera position.
+   * @param device The selected CameraKit device.
    */
   private async startCamera(
     videoFormat: RealtimeVideoFormat,
-    position: CameraPosition
+    device: camera.CameraDevice
   ): Promise<void> {
     if (videoFormat.fps > CAMERA_CAPTURE_FRAME_RATE ||
       Math.floor(videoFormat.fps) !== videoFormat.fps) {
@@ -597,7 +659,6 @@ export class CameraController {
 
     let operation: string = 'Select camera capture profiles';
     try {
-      const device: camera.CameraDevice = this.selectCamera(position);
       const profiles: Array<camera.Profile> = this.captureProfiles(device);
       this.resetPreviewReadiness();
 
@@ -610,6 +671,7 @@ export class CameraController {
           profile,
           generation
         );
+        this.ensureCaptureActive();
 
         // Frame-rate capabilities depend on the bound camera and session; query after configuration is committed.
         operation = `Query CameraKit frame rates (${dimensions})`;
@@ -635,12 +697,14 @@ export class CameraController {
 
         operation = `Start CameraKit capture (${dimensions})`;
         await this.captureSession!.start();
+        this.ensureCaptureActive();
         output.configure(
           videoFormat,
           CAMERA_CAPTURE_FRAME_RATE,
-          this.observeDisplayChange,
+          true,
           this.activeTrack !== null,
-          this.fixedFraming
+          this.fixedFraming,
+          this.rotation
         );
         const outputFormat: RealtimeVideoFormat = output.currentVideoFormat ?? videoFormat;
 
@@ -685,6 +749,7 @@ export class CameraController {
     const input: camera.CameraInput = this.platformManager.createCameraInput(device);
     this.cameraInput = input;
     await input.open();
+    this.ensureCaptureActive();
 
     const output: CameraFrameOutput = CameraFrameOutput.create(
       this.platformManager,
@@ -694,7 +759,8 @@ export class CameraController {
         frame,
         generation
       ),
-      (error: XmaxError): void => this.handleCaptureFailure(error, generation)
+      (error: XmaxError): void => this.handleCaptureFailure(error, generation),
+      this.mirror ?? device.cameraPosition === camera.CameraPosition.CAMERA_POSITION_FRONT
     );
     this.frameOutput = output;
 
@@ -733,6 +799,12 @@ export class CameraController {
     );
   }
 
+  private ensureCaptureActive(): void {
+    if (this.stopping) {
+      throw new XmaxError(XmaxErrorCode.CANCELLED, 'Camera capture was stopped');
+    }
+  }
+
   /**
    * Submits camera frames through the shared external video path.
    *
@@ -755,7 +827,7 @@ export class CameraController {
         return;
       }
 
-      if (wait !== null) {
+      if (wait?.encoderFormat !== undefined) {
         if (format === undefined || track === null) {
           return;
         }
@@ -802,10 +874,16 @@ export class CameraController {
     }
   }
 
-  private waitForFirstFrame(encoderFormat: RealtimeVideoFormat): Promise<void> {
+  private waitForFirstFrame(encoderFormat?: RealtimeVideoFormat): Promise<void> {
+    if (encoderFormat === undefined && this.hasCapturedFrame) {
+      return Promise.resolve();
+    }
     return new Promise<void>((resolve: () => void, reject: (error: XmaxError) => void): void => {
       const timer: number = setTimeout((): void => {
-        this.finishFirstFrameWait(this.cameraError('Timed out waiting for the first camera frame in the new format'));
+        const error: XmaxError = encoderFormat === undefined ?
+          new XmaxError(XmaxErrorCode.TIMEOUT, 'The selected camera produced no frames') :
+          this.cameraError('Timed out waiting for the first camera frame in the new format');
+        this.finishFirstFrameWait(error);
       }, CAMERA_FIRST_FRAME_TIMEOUT_MS);
       this.firstFrameWait = { timer: timer, resolve: resolve, reject: reject, encoderFormat: encoderFormat };
     });
@@ -821,7 +899,9 @@ export class CameraController {
     if (error === undefined) {
       wait.resolve();
     } else {
-      this.acceptsFrames = false;
+      if (wait.encoderFormat !== undefined) {
+        this.acceptsFrames = false;
+      }
       wait.reject(error);
     }
   }
@@ -863,23 +943,26 @@ export class CameraController {
    * Attempts to restore the previous camera after a failed switch.
    *
    * @param videoFormat The media output or transport format.
-   * @param position The active camera position.
+   * @param device The previous CameraKit device.
    */
   private async restoreCameraAfterFailedSwitch(
     videoFormat: RealtimeVideoFormat,
-    position: CameraPosition
+    device: camera.CameraDevice
   ): Promise<void> {
     try {
-      this.rtcManager.configureLocalVideoMirror(position);
+      this.rtcManager.configureLocalVideoMirror(describeCameraDevice(device).position, this.mirror);
       this.acceptsFrames = true;
-      await this.startCamera(
-        videoFormat,
-        position
-      );
+      await this.startCamera(videoFormat, device);
     } catch (rollbackError) {
       this.prepareForStop();
+      try {
+        await this.stopMicrophoneCapture();
+      } catch (error) {
+        this.logResourceError('停止麦克风采集 (Stop Microphone Capture)', error);
+      }
       const track: RealtimeVideoTrack | null = this.activeTrack;
       this.activeTrack = null;
+      this.activeDevice = null;
       if (track !== null) {
         VideoRenderRegistry.unregister(track);
       }
@@ -889,6 +972,7 @@ export class CameraController {
         `${XmaxLogger.localized("恢复 CameraKit 相机失败 (Failed to Restore CameraKit Capture)\n└─ 原因：", "恢复 CameraKit 相机失败 (Failed to Restore CameraKit Capture)\n└─ Reason: ")}${XmaxError.from(rollbackError).message}`,
         'Camera'
       );
+      this.errorListener(XmaxError.from(rollbackError));
     }
   }
 
@@ -949,27 +1033,29 @@ export class CameraController {
     }
   }
 
-  /**
-   * Selects a camera with the requested position.
-   *
-   * @param position The active camera position.
-   *
-   * @returns The matching camera, throwing a capture error if unavailable.
-   */
-  private selectCamera(
-    position: CameraPosition
-  ): camera.CameraDevice {
-    const platformPosition: camera.CameraPosition = position === CameraPosition.FRONT ?
-      camera.CameraPosition.CAMERA_POSITION_FRONT :
-      camera.CameraPosition.CAMERA_POSITION_BACK;
-    const device: camera.CameraDevice | undefined = this.platformManager
-      .getSupportedCameras()
-      .find((candidate: camera.CameraDevice): boolean =>
-        candidate.cameraPosition === platformPosition);
-    if (device === undefined) {
-      throw this.cameraError('Requested camera is unavailable');
+  /** Resolves an explicit device, a camera position, or the default camera. */
+  private selectCamera(selection?: RealtimeCamera): camera.CameraDevice {
+    const devices: camera.CameraDevice[] = this.platformManager.getSupportedCameras();
+    const deviceId: string | undefined = selection?.deviceId;
+    const position: CameraPosition | undefined = selection?.cameraPosition;
+    let device: camera.CameraDevice | undefined;
+    if (deviceId !== undefined) {
+      device = devices.find((candidate: camera.CameraDevice): boolean => candidate.cameraId === deviceId);
+    } else {
+      const expected: camera.CameraPosition = position === CameraPosition.BACK ?
+        camera.CameraPosition.CAMERA_POSITION_BACK : camera.CameraPosition.CAMERA_POSITION_FRONT;
+      device = devices.find((candidate: camera.CameraDevice): boolean =>
+        candidate.cameraPosition === expected && !describeCameraDevice(candidate).isExternal);
+      if (device === undefined && position === undefined) {
+        device = devices[0];
+      }
     }
-
+    if (device === undefined) {
+      if (deviceId !== undefined) {
+        throw new XmaxError(XmaxErrorCode.INVALID_CONFIGURATION, 'The requested camera is unavailable');
+      }
+      throw this.cameraError('The requested camera position is unavailable');
+    }
     return device;
   }
 

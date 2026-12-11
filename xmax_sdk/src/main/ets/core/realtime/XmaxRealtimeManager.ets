@@ -28,9 +28,12 @@ import {
   XmaxErrorCode
 } from '../../foundation/errors/XmaxError';
 import { XmaxLogger } from '../../foundation/logging/XmaxLogger';
-import { CameraPosition } from '../../foundation/media/camera/CameraPosition';
+import { RealtimeCamera, RealtimeMicrophone } from '../../service/realtime/RealtimeCameraInputs';
+import { RealtimeCameraRotation } from '../../service/realtime/RealtimeCameraRotation';
 import { RtcManager } from '../../foundation/rtc/RtcManager';
 import { RtcManaging } from '../../foundation/rtc/RtcManaging';
+import { CameraInputConfiguration } from '../../media/camera/CameraInputConfiguration';
+import { MediaTimeline } from '../../media/MediaTimeline';
 import { MediaController } from '../../media/MediaController';
 import { RealtimeExternalVideoSource } from '../../media/external/RealtimeExternalVideoSource';
 import { MediaControlling } from '../../media/MediaControlling';
@@ -39,6 +42,7 @@ import { RenderControlling } from '../../rendering/RenderControlling';
 import { ApiServicing } from '../../service/network/ApiServicing';
 import { RealtimeContext } from '../../service/realtime/RealtimeContext';
 import { RealtimeMediaStream } from '../../service/realtime/RealtimeMediaStream';
+import { ModelDefinition, RealtimeModels } from '../../service/realtime/RealtimeModel';
 import { RealtimeNetworkQualityListener } from '../../service/realtime/RealtimeNetworkQuality';
 import { RealtimePerformanceAlarmListener } from '../../service/realtime/RealtimePerformanceAlarm';
 import {
@@ -55,7 +59,8 @@ import { StreamController } from '../../stream/StreamController';
 import { StreamControlling } from '../../stream/StreamControlling';
 import { MediaService } from '../../service/media/MediaService';
 import { RealtimeTiming, RealtimeTimingRun } from '../../service/realtime/RealtimeTiming';
-import { RealtimeConfiguration } from './RealtimeConfiguration';
+import { resolveStateTarget } from '../../foundation/state/StateTargetResolver';
+import { getRequestedRealtimeModelId, RealtimeConfiguration } from './RealtimeConfiguration';
 import {
   XmaxRealtimeLifecycleManager,
   RealtimeOperationKind,
@@ -73,7 +78,13 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
   // Public realtime configuration
 
   /** The realtime model and business configuration. */
-  readonly options: RealtimeConfiguration;
+  readonly configuration: RealtimeConfiguration;
+
+  /** The media rules for the built-in model selected by the configuration. */
+  private readonly modelDefinition: ModelDefinition;
+
+  /** Sizing rules shared by capture, generation, and result sizing. */
+  private readonly mediaService: MediaService;
 
   // Platform and business components
 
@@ -137,16 +148,18 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
    * Creates a realtime manager and assembles its dependencies.
    *
    * @param context The context for RTC, permissions, and rendering services.
-   * @param options The model and realtime configuration.
+   * @param configuration The model and realtime settings.
    * @param apiService The network service for creating and closing sessions.
    */
   constructor(
     context: common.UIAbilityContext,
-    options: RealtimeConfiguration,
+    configuration: RealtimeConfiguration,
     apiService: ApiServicing
   ) {
     // Public configuration
-    this.options = options;
+    this.configuration = configuration;
+    this.modelDefinition = RealtimeModels.realtime(configuration.model);
+    this.mediaService = new MediaService(configuration.model);
 
     // Foundation components
     this.rtcManager = new RtcManager(context);
@@ -191,7 +204,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
           RealtimeTerminationScope.ALL
         );
       },
-      new MediaService(options.model),
+      this.mediaService,
       (format: RealtimeVideoFormat): void => {
         this.handleCameraVideoFormatChange(format);
       },
@@ -215,7 +228,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
     this.generationManager = new XmaxRealtimeGenerationManager(
       this.mediaController,
       this.streamController,
-      new MediaService(options.model)
+      this.mediaService
     );
 
     this.lifecycleManager = new XmaxRealtimeLifecycleManager(
@@ -446,20 +459,22 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
   /**
    * Creates and starts a local camera stream.
    *
-   * @param videoFormat The local video format; defaults to the model's camera format.
-   * @param position The initial camera position; defaults to front.
-   * @param useMicrophone Whether to use the microphone, default false. Creation requests
-   * permission; connection starts capture and disconnection stops it.
-   * @param observeDisplayChange Whether to observe display changes, default true. False preserves
-   * capture orientation and ratio without rotation-triggered generation restarts.
+   * @param videoFormat The camera format or model framing ratio.
+   * @param camera The selected camera position or device.
+   * @param microphone The selected audio input.
+   * @param rotation The clockwise correction from automatic camera orientation.
+   * @param mirror The override for default mirroring.
+   * @param warmupMs The minimum time from connection setup to publication.
    *
    * @returns The local stream for connection, generation, or display.
    */
   async createLocalCameraStream(
-    videoFormat: RealtimeVideoFormat = this.options.model.defaultCameraVideoFormat,
-    position: CameraPosition = CameraPosition.FRONT,
-    useMicrophone: boolean = false,
-    observeDisplayChange: boolean = true
+    videoFormat: RealtimeVideoFormat | RealtimeCameraRatio = this.modelDefinition.defaultCameraVideoFormat,
+    camera?: RealtimeCamera,
+    microphone: RealtimeMicrophone = RealtimeMicrophone.DISABLED,
+    rotation: RealtimeCameraRotation = RealtimeCameraRotation.ROTATION_0,
+    mirror?: boolean,
+    warmupMs: number = 0
   ): Promise<RealtimeMediaStream> {
     return this.lifecycleManager.run(
       RealtimeOperationKind.MEDIA,
@@ -473,6 +488,20 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
           );
         }
 
+        this.validateCameraRotation(rotation);
+        if (!Number.isSafeInteger(warmupMs) || warmupMs < 0) {
+          throw new XmaxError(XmaxErrorCode.INVALID_CONFIGURATION, 'Camera warmup must be a nonnegative integer');
+        }
+        const resolved: RealtimeVideoFormat = typeof videoFormat === 'string' ?
+          this.modelDefinition.resolveCameraFormat(videoFormat) : videoFormat;
+        const capture: CameraInputConfiguration = {
+          camera: camera,
+          microphone: microphone,
+          rotation: rotation,
+          mirror: mirror,
+          warmupMs: warmupMs,
+          fixedFraming: typeof videoFormat === 'string'
+        };
         this.mediaController.setCameraPreviewReadyHandler(null);
         this.lifecycleManager.commit(
           new RealtimeState(RealtimeConnectionState.PREPARING),
@@ -480,16 +509,12 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
         );
 
         const stream = await this.mediaController.createLocalCameraStream(
-          videoFormat,
-          position,
-          useMicrophone,
-          observeDisplayChange
+          resolved,
+          capture
         );
         token.ensureCurrent();
         token.setFailureScope(RealtimeTerminationScope.ALL);
-        if (observeDisplayChange) {
-          this.observeLocalOrientation(stream);
-        }
+        this.observeLocalOrientation(stream);
 
         this.streamController.setRemoteAudioVolume(0);
         this.mediaController.setCameraPreviewReadyHandler((): void => {
@@ -503,9 +528,9 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
   }
 
   /** The camera's local output format, or undefined for other input sources. */
-  get currentCameraVideoFormat(): RealtimeVideoFormat | undefined {
+  get currentCameraFormat(): RealtimeVideoFormat | undefined {
     const track: RealtimeVideoTrack | null = this.mediaController.currentTrack;
-    return track?.position !== undefined ? track.videoFormat : undefined;
+    return track?.cameraDevice !== undefined || track?.position !== undefined ? track.videoFormat : undefined;
   }
 
   /** Returns zoom information for the current camera source. */
@@ -539,7 +564,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
     videoFormat: RealtimeVideoFormat | RealtimeCameraRatio
   ): Promise<void> {
     if (this.currentState.connectionState !== RealtimeConnectionState.READY ||
-      this.currentCameraVideoFormat === undefined) {
+      this.currentCameraFormat === undefined) {
       return Promise.reject(this.reportError(new XmaxError(
         XmaxErrorCode.INVALID_CONFIGURATION,
         'Camera preview must be ready before updating its format'
@@ -551,7 +576,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
       null,
       async (token: RealtimeOperationToken): Promise<void> => {
         this.ensureLocalMediaCanChange();
-        const current: RealtimeVideoFormat | undefined = this.currentCameraVideoFormat;
+        const current: RealtimeVideoFormat | undefined = this.currentCameraFormat;
         if (this.currentState.connectionState !== RealtimeConnectionState.READY || current === undefined) {
           throw new XmaxError(
             XmaxErrorCode.INVALID_CONFIGURATION,
@@ -561,7 +586,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
 
         let resolved: RealtimeVideoFormat;
         if (typeof videoFormat === 'string') {
-          const target: RealtimeVideoFormat = this.options.model.resolveCameraFormat(videoFormat);
+          const target: RealtimeVideoFormat = this.modelDefinition.resolveCameraFormat(videoFormat);
           resolved = current.resized(target.width, target.height);
         } else {
           resolved = videoFormat;
@@ -571,6 +596,26 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
         token.ensureCurrent();
       }
     );
+  }
+
+  /** Changes rotation without replacing the camera stream or generation task. */
+  setCameraRotation(rotation: RealtimeCameraRotation): Promise<void> {
+    return this.lifecycleManager.run(
+      RealtimeOperationKind.CONFIGURATION,
+      null,
+      async (token: RealtimeOperationToken): Promise<void> => {
+        this.validateCameraRotation(rotation);
+        token.ensureCurrent();
+        this.mediaController.setCameraRotation(rotation);
+        token.ensureCurrent();
+      }
+    );
+  }
+
+  private validateCameraRotation(rotation: RealtimeCameraRotation): void {
+    if (!Number.isInteger(rotation) || rotation < 0 || rotation > 270 || rotation % 90 !== 0) {
+      throw new XmaxError(XmaxErrorCode.INVALID_CONFIGURATION, 'Camera rotation must be 0, 90, 180, or 270 degrees');
+    }
   }
 
   /** Stops the local camera stream and releases preview resources. */
@@ -602,7 +647,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
    *
    * @returns The local stream for connection, generation, or display.
    */
-  switchCamera(): Promise<RealtimeMediaStream> {
+  toggleCamera(): Promise<RealtimeMediaStream> {
     const operation: Promise<RealtimeMediaStream> = this.lifecycleManager.run(
       RealtimeOperationKind.CAMERA_SWITCH,
       null,
@@ -618,6 +663,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
           );
         }
 
+        const target: RealtimeCamera = this.mediaController.cameraToggleTarget();
         if (wasGenerating) {
           token.setFailureScope(RealtimeTerminationScope.CONNECTION);
           this.renderController.stopRemoteFrameDelivery();
@@ -632,7 +678,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
           );
         }
 
-        const stream: RealtimeMediaStream = await this.mediaController.switchCamera();
+        const stream: RealtimeMediaStream = await this.mediaController.switchCamera(target);
         token.ensureCurrent();
 
         if (wasGenerating) {
@@ -651,6 +697,46 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
       // Recheck orientation after switch confirmation and restart if orientation drifted during the wait.
       this.restartGenerationIfOrientationDrifted();
     });
+  }
+
+  /** Switches to a specific camera while ready or connected without a generation task. */
+  switchCamera(deviceId: string): Promise<RealtimeMediaStream> {
+    return this.lifecycleManager.run(
+      RealtimeOperationKind.CONFIGURATION,
+      null,
+      async (token: RealtimeOperationToken): Promise<RealtimeMediaStream> => {
+        this.ensureCaptureDeviceCanSwitch();
+        token.ensureCurrent();
+        const stream: RealtimeMediaStream = await this.mediaController.switchCamera(RealtimeCamera.device(deviceId));
+        token.ensureCurrent();
+        return stream;
+      }
+    );
+  }
+
+  /** Switches to a specific microphone or restores system input routing. */
+  switchMicrophone(deviceId?: string): Promise<void> {
+    return this.lifecycleManager.run(
+      RealtimeOperationKind.CONFIGURATION,
+      null,
+      async (token: RealtimeOperationToken): Promise<void> => {
+        this.ensureCaptureDeviceCanSwitch();
+        token.ensureCurrent();
+        await this.mediaController.switchMicrophone(deviceId);
+        token.ensureCurrent();
+      }
+    );
+  }
+
+  private ensureCaptureDeviceCanSwitch(): void {
+    const current: RealtimeConnectionState = this.currentState.connectionState;
+    if (this.currentCameraFormat === undefined || this.streamController.currentGenerationTaskId.length > 0 ||
+      (current !== RealtimeConnectionState.READY && current !== RealtimeConnectionState.CONNECTED)) {
+      throw new XmaxError(
+        XmaxErrorCode.OPERATION_NOT_ALLOWED,
+        'Wait for camera preview or stop generation before switching capture devices'
+      );
+    }
   }
 
   /**
@@ -968,6 +1054,8 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
 
     token.setFailureScope(RealtimeTerminationScope.CONNECTION);
     this.generationManager.reset();
+    const warmupMs: number = this.mediaController.cameraWarmupMs;
+    const setupTimeUs: number = warmupMs > 0 ? MediaTimeline.currentTimestampUs() : 0;
     this.lifecycleManager.commit(
       new RealtimeState(RealtimeConnectionState.CONNECTING),
       token
@@ -975,18 +1063,24 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
 
     const quality: QualityConfiguration = this.streamController.prepareQuality(
       videoFormat,
-      this.options.model.name,
-      this.options.model.minimumInputPixels,
-      this.options.isAdaptiveQualityEnabled
+      this.configuration.model,
+      this.modelDefinition.minimumInputPixels,
+      this.configuration.isAdaptiveQualityEnabled
     );
     this.streamController.setVideoEncoderConfig(quality.uplink);
     token.ensureCurrent();
 
-    this.mediaController.startMicrophoneCapture();
+    await this.mediaController.startMicrophoneCapture();
     token.ensureCurrent();
 
+    const beforePublish: (() => Promise<void>) | undefined = warmupMs > 0 ? async (): Promise<void> => {
+      const remaining: number = Math.ceil(warmupMs - (MediaTimeline.currentTimestampUs() - setupTimeUs) / 1000);
+      if (remaining > 0) {
+        await token.delay(remaining);
+      }
+    } : undefined;
     const remoteStream: RealtimeMediaStream = await this.connectionManager.connect(
-      this.options.model.name,
+      getRequestedRealtimeModelId(resolveStateTarget(this.configuration)),
       videoFormat,
       this.mediaController.hasAudio,
       (): boolean => token.isCurrent,
@@ -994,7 +1088,8 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
         sessionId,
         error
       ),
-      this.resolveQualityTarget(quality)
+      this.resolveQualityTarget(quality),
+      beforePublish
     );
     token.ensureCurrent();
 
@@ -1729,7 +1824,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
       }
 
       this.streamController.setAdaptiveQualityListener(
-        this.options.isAdaptiveQualityEnabled === false ? null : (
+        this.configuration.isAdaptiveQualityEnabled === false ? null : (
           sample: RealtimeNetworkQuality,
           sampledAt: number
         ): void => {
@@ -1761,7 +1856,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
     configuration: QualityConfiguration
   ): ImageSize {
     const baseline: RealtimeVideoFormat = configuration.baseline;
-    return new MediaService(this.options.model).resolveTargetSize(
+    return this.mediaService.resolveTargetSize(
       new ImageSize(
         baseline.width,
         baseline.height
@@ -1785,7 +1880,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
     sampledAt: number,
     taskId: string
   ): void {
-    if (this.options.isAdaptiveQualityEnabled === false || this.qualityPending) { return; }
+    if (this.configuration.isAdaptiveQualityEnabled === false || this.qualityPending) { return; }
 
     this.qualityPending = true;
     // Notify the synchronous user listener first; a user operation may cause this background sample to be skipped.
@@ -1980,7 +2075,7 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
     this.renderController.stopRemoteFrameDelivery();
 
     try {
-      this.mediaController.stopMicrophoneCapture();
+      await this.mediaController.stopMicrophoneCapture();
     } catch (error) {
       this.logCleanupFailure(
         '停止麦克风采集失败 (Failed to Stop Microphone Capture)',

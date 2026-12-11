@@ -81,7 +81,8 @@ test('manager controls playback and notifies listeners without a video view', as
   ({ LocalVideoPlaybackState: State } = load('service/realtime/LocalVideoPlaybackState.ets'));
   const { XmaxRealtimeManager } = load('core/realtime/XmaxRealtimeManager.ets');
   const { RealtimeConnectionState } = load('service/realtime/RealtimeState.ets');
-  const manager = new XmaxRealtimeManager({}, { model: {} }, {});
+  const { RealtimeConfiguration } = load('core/realtime/RealtimeConfiguration.ets');
+  const manager = new XmaxRealtimeManager({}, new RealtimeConfiguration('x2.1'), {});
   const states = [];
   manager.setLocalVideoPlaybackStateListener(state => states.push(state));
   assert.equal(manager.localVideoPlaybackState, undefined);

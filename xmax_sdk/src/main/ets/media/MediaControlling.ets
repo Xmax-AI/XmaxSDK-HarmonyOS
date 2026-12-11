@@ -9,8 +9,10 @@
 //
 
 import { image } from '@kit.ImageKit';
-import { CameraPosition } from '../foundation/media/camera/CameraPosition';
+import { CameraInputConfiguration } from './camera/CameraInputConfiguration';
 import { CameraPreviewReadyHandler } from './camera/CameraPreviewReadyHandler';
+import { RealtimeCamera } from '../service/realtime/RealtimeCameraInputs';
+import { RealtimeCameraRotation } from '../service/realtime/RealtimeCameraRotation';
 import { RealtimeMediaStream } from '../service/realtime/RealtimeMediaStream';
 import { RealtimeVideoFormat } from '../service/realtime/RealtimeVideoFormat';
 import { RealtimeCameraZoom } from '../service/realtime/RealtimeCameraZoom';
@@ -33,6 +35,9 @@ export interface MediaControlling extends InteractionControlling {
 
   /** The active camera's zoom, or undefined when adjustable zoom is unavailable. */
   readonly currentCameraZoom: RealtimeCameraZoom | undefined;
+
+  /** The camera's publication warmup duration, or zero for other input sources. */
+  readonly cameraWarmupMs: number;
 
   /**
    * Images and videos use contain padding in the canvas; cameras require fixed supported
@@ -72,19 +77,13 @@ export interface MediaControlling extends InteractionControlling {
    * Creates and owns a camera stream, starting capture and preview.
    *
    * @param videoFormat The camera capture and RTC encoding format.
-   * @param position The initial camera position.
-   * @param useMicrophone Whether to use the microphone, default false. Creation checks permission;
-   * connection starts capture.
-   * @param observeDisplayChange Whether to observe display changes, default true. False preserves
-   * capture aspect ratio and orientation.
+   * @param configuration Camera and microphone selection and output settings.
    *
    * @returns The local camera media stream.
    */
   createLocalCameraStream(
     videoFormat: RealtimeVideoFormat,
-    position: CameraPosition,
-    useMicrophone?: boolean,
-    observeDisplayChange?: boolean
+    configuration: CameraInputConfiguration
   ): Promise<RealtimeMediaStream>;
 
   /** Updates camera capture and track format for display orientation; other sources are unchanged. */
@@ -100,16 +99,22 @@ export interface MediaControlling extends InteractionControlling {
     fixedFraming?: boolean
   ): Promise<void>;
 
+  /** Applies the current camera's rotation correction. */
+  setCameraRotation(rotation: RealtimeCameraRotation): void;
+
   /** Submits a zoom multiplier within the active camera's supported range. */
   setCameraZoomRatio(
     ratio: number
   ): void;
 
   /** Starts the current camera microphone on connection, if enabled. */
-  startMicrophoneCapture(): void;
+  startMicrophoneCapture(): Promise<void>;
 
   /** Stops camera microphone capture while retaining reconnection settings. */
-  stopMicrophoneCapture(): void;
+  stopMicrophoneCapture(): Promise<void>;
+
+  /** Switches the camera microphone to the selected input or to system routing. */
+  switchMicrophone(deviceId?: string): Promise<void>;
 
   /**
    * Stops the local camera stream and releases preview resources.
@@ -123,7 +128,10 @@ export interface MediaControlling extends InteractionControlling {
    *
    * @returns The local stream after camera switching.
    */
-  switchCamera(): Promise<RealtimeMediaStream>;
+  switchCamera(selection: RealtimeCamera): Promise<RealtimeMediaStream>;
+
+  /** Checks that the active camera can toggle and resolves the other device. */
+  cameraToggleTarget(): RealtimeCamera;
 
   /**
    * Creates and owns a local file video stream.

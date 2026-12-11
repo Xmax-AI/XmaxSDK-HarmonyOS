@@ -21,6 +21,7 @@ import { XmaxLogger } from '../foundation/logging/XmaxLogger';
 import { VideoRotation } from '../foundation/media/video/VideoRotation';
 import { ImageSize } from '../service/media/ImageSize';
 import { MediaServicing } from '../service/media/MediaServicing';
+import { RealtimeModels } from '../service/realtime/RealtimeModel';
 import { RealtimeVideoFormat } from '../service/realtime/RealtimeVideoFormat';
 import { AudioSourceController } from './audio/AudioSourceController';
 import { AudioSourceControlling } from './audio/AudioSourceControlling';
@@ -568,7 +569,7 @@ export class MediaSourceController implements MediaSourceControlling {
     const requestedFormat: RealtimeVideoFormat = videoFormat ?? new RealtimeVideoFormat(
       displaySize.width,
       displaySize.height,
-      this.mediaService.model.defaultFrameRate
+      RealtimeModels.realtime(this.mediaService.model).defaultFrameRate
     );
 
     const targetSize: ImageSize = this.mediaService.resolveMediaSize(

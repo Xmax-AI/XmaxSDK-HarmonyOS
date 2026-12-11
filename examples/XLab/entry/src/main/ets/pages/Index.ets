@@ -265,10 +265,12 @@ struct ModelRegistryCard {
                 .fontWeight(FontWeight.Bold)
                 .fontColor('#F0F2F5')
 
-              Text(option.symbol)
-                .margin({ top: 3 })
-                .fontSize(8 * FEED_FONT_SCALE)
-                .fontColor('#70FFFFFF')
+              if (option.displayName !== option.model) {
+                Text(option.model)
+                  .margin({ top: 3 })
+                  .fontSize(11 * FEED_FONT_SCALE)
+                  .fontColor('#B8FFFFFF')
+              }
             }
             .alignItems(HorizontalAlign.Start)
 

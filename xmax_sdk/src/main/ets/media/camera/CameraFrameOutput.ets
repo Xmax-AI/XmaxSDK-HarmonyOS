@@ -25,6 +25,7 @@ import { VideoFrame } from '../../foundation/media/video/VideoFrame';
 import { VideoFramePlane } from '../../foundation/media/video/VideoFramePlane';
 import { VideoPixelFormat } from '../../foundation/media/video/VideoPixelFormat';
 import { VideoRotation } from '../../foundation/media/video/VideoRotation';
+import { RealtimeCameraRotation } from '../../service/realtime/RealtimeCameraRotation';
 import { RealtimeVideoFormat } from '../../service/realtime/RealtimeVideoFormat';
 
 /**
@@ -52,6 +53,9 @@ export class CameraFrameOutput {
   /** The track's camera position, absent for non-camera media. */
   private readonly position: camera.CameraPosition;
 
+  /** Whether RTC mirrors this output after pixel rotation. */
+  private readonly mirrored: boolean;
+
   /** The current video dimensions, frame rate, and encoding settings. */
   private videoFormat: RealtimeVideoFormat | null = null;
 
@@ -61,11 +65,17 @@ export class CameraFrameOutput {
   /** The clockwise video rotation. */
   private rotation: VideoRotation = VideoRotation.ROTATION_0;
 
+  /** The orientation determined from the active camera and display. */
+  private automaticRotation: VideoRotation = VideoRotation.ROTATION_0;
+
+  /** The requested correction relative to automatic orientation. */
+  private rotationCorrection: RealtimeCameraRotation = RealtimeCameraRotation.ROTATION_0;
+
+  /** Whether the output dimensions come from a model framing ratio. */
+  private fixedFraming: boolean = false;
+
   /** The display orientation associated with the current output dimensions. */
   private isDisplayLandscape: boolean = false;
-
-  /** Whether the output keeps its selected framing ratio across display changes. */
-  private fixedFraming: boolean = false;
 
   // Display observation and resource release state
 
@@ -88,11 +98,13 @@ export class CameraFrameOutput {
   private constructor(
     output: camera.PreviewOutput,
     receiver: NativeFrameReceiver,
-    position: camera.CameraPosition
+    position: camera.CameraPosition,
+    mirrored: boolean
   ) {
     this.output = output;
     this.receiver = receiver;
     this.position = position;
+    this.mirrored = mirrored;
   }
 
   /**
@@ -103,6 +115,7 @@ export class CameraFrameOutput {
    * @param position The active camera position.
    * @param listener The handler for resized and oriented NV12 camera frames.
    * @param errorListener The component error handler.
+   * @param mirrored Whether RTC mirrors the oriented output.
    *
    * @returns The frame output for camera session binding.
    */
@@ -111,7 +124,8 @@ export class CameraFrameOutput {
     profile: camera.Profile,
     position: camera.CameraPosition,
     listener: CameraFrameListener,
-    errorListener: XmaxErrorListener = (_error: XmaxError): void => { }
+    errorListener: XmaxErrorListener = (_error: XmaxError): void => { },
+    mirrored: boolean = position === camera.CameraPosition.CAMERA_POSITION_FRONT
   ): CameraFrameOutput {
     const receiver: NativeFrameReceiver = xmaxVideoNative.createFrameReceiver(
       profile.size.width,
@@ -143,7 +157,8 @@ export class CameraFrameOutput {
       return new CameraFrameOutput(
         output,
         receiver,
-        position
+        position,
+        mirrored
       );
     } catch (error) {
       receiver.release();
@@ -160,13 +175,15 @@ export class CameraFrameOutput {
    * @param observeDisplayChange Whether output format follows display orientation.
    * @param preserveDimensions Whether to apply exact dimensions instead of the startup display's orientation.
    * @param fixedFraming Whether the configured dimensions are independent of display orientation.
+   * @param rotationCorrection The requested correction relative to automatic orientation.
    */
   configure(
     videoFormat: RealtimeVideoFormat,
     captureFrameRate: number,
     observeDisplayChange: boolean = true,
     preserveDimensions: boolean = false,
-    fixedFraming: boolean = false
+    fixedFraming: boolean = false,
+    rotationCorrection: RealtimeCameraRotation = RealtimeCameraRotation.ROTATION_0
   ): void {
     if (this.isReleased) {
       return;
@@ -181,15 +198,17 @@ export class CameraFrameOutput {
     }
 
     const currentDisplay: display.Display = display.getDefaultDisplaySync();
-    const rotation: VideoRotation = this.rotationForDisplay(currentDisplay.rotation * 90);
+    const automaticRotation: VideoRotation = this.rotationForDisplay(currentDisplay.rotation * 90);
     this.configureNative(
       preserveDimensions || fixedFraming ? videoFormat : this.formatForDisplay(
         videoFormat,
         currentDisplay
       ),
       captureFrameRate,
-      rotation
+      this.resolveRotation(automaticRotation, rotationCorrection)
     );
+    this.automaticRotation = automaticRotation;
+    this.rotationCorrection = rotationCorrection;
     this.fixedFraming = fixedFraming;
     this.isDisplayLandscape = this.displayIsLandscape(currentDisplay);
   }
@@ -213,7 +232,8 @@ export class CameraFrameOutput {
         format.height,
         format.width
       );
-    const rotation: VideoRotation = this.rotationForDisplay(currentDisplay.rotation * 90);
+    const automaticRotation: VideoRotation = this.rotationForDisplay(currentDisplay.rotation * 90);
+    const rotation: VideoRotation = this.resolveRotation(automaticRotation, this.rotationCorrection);
     if (rotation !== this.rotation || outputFormat.width !== format.width || outputFormat.height !== format.height) {
       this.configureNative(
         outputFormat,
@@ -221,7 +241,30 @@ export class CameraFrameOutput {
         rotation
       );
     }
+    this.automaticRotation = automaticRotation;
     this.isDisplayLandscape = landscape;
+  }
+
+  /** Updates the pixel rotation while keeping the output format and capture session. */
+  setRotation(
+    correction: RealtimeCameraRotation
+  ): void {
+    const format: RealtimeVideoFormat | null = this.videoFormat;
+    if (format === null || this.isReleased || correction === this.rotationCorrection) {
+      return;
+    }
+    this.configureNative(format, this.captureFrameRate, this.resolveRotation(this.automaticRotation, correction));
+    this.rotationCorrection = correction;
+  }
+
+  /** Applies the correction before RTC's horizontal mirroring. */
+  private resolveRotation(
+    automatic: VideoRotation,
+    correction: RealtimeCameraRotation
+  ): VideoRotation {
+    const correctionDegrees: number = correction;
+    const degrees: number = this.mirrored ? -correctionDegrees : correctionDegrees;
+    return ((automatic + degrees + 360) % 360) as VideoRotation;
   }
 
   /**

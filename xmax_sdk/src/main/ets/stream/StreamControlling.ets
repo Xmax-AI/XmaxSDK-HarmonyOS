@@ -166,11 +166,13 @@ export interface StreamControlling {
    * @param connection The room, user, token, and target bot information.
    * @param includeLocalAudio Whether to publish local audio with video.
    * @param ensureActive The callback checking connection validity across asynchronous boundaries.
+   * @param beforePublish The optional preparation to complete after joining and before publication.
    */
   connect(
     connection: RealtimeSessionConnection,
     includeLocalAudio: boolean,
-    ensureActive: () => void
+    ensureActive: () => void,
+    beforePublish?: () => Promise<void>
   ): Promise<void>;
 
   /**

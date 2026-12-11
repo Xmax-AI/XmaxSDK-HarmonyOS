@@ -41,6 +41,33 @@ function serviceFixture() {
   };
 }
 
+test('session requests select VeRTC for every canonical model ID', async () => {
+  const load = loadEts();
+  const { RealtimeModel, RealtimeModels } = load('service/realtime/RealtimeModel.ets');
+  const { RealtimeSessionService } = load('service/realtime/RealtimeSessionService.ets');
+  const requests = [];
+  const service = new RealtimeSessionService({
+    async post(path, body) {
+      requests.push({ path, body });
+      return {
+        sessionUid: 'session', userUid: 'user', status: 'ACTIVE',
+        modelExtra: { room_id: 'room', room_token: 'test-token' }
+      };
+    }
+  });
+  const ids = Object.values(RealtimeModel);
+  for (const model of ids) {
+    await service.createSession(RealtimeModels.realtime(model).name);
+  }
+  assert.deepEqual(requests, [
+    { path: '/session', body: { model: 'x2.0', provider: 'vertc' } },
+    { path: '/session', body: { model: 'x2.1', provider: 'vertc' } },
+    { path: '/session', body: { model: 'x2.1-flash', provider: 'vertc' } },
+    { path: '/session', body: { model: 'x2.2', provider: 'vertc' } },
+    { path: '/session', body: { model: 'x2.2-flash', provider: 'vertc' } }
+  ]);
+});
+
 test('the first HTTP heartbeat is immediate and only its body contains startup grace, including zero', async () => {
   for (const seconds of [0, 2]) {
     const f = serviceFixture();
@@ -152,7 +179,7 @@ function connectionFixture() {
     calls, failures, manager,
     now(value) { now = value; },
     failConnection() { failedConnection = true; },
-    connect() { return manager.connect('x2.0-sla', { width: 1080, height: 1920 }, false,
+    connect() { return manager.connect('x2.1', { width: 1080, height: 1920 }, false,
       () => true, async (id, error) => { failures.push({ id, error }); }); }
   };
 }

@@ -22,7 +22,7 @@ import { XmaxConfiguration } from './XmaxConfiguration';
 import { apiBaseURL, XmaxEnvironment } from './XmaxEnvironment';
 import { XmaxCreditBalance } from './account/XmaxCreditBalance';
 import { RealtimeConfiguration } from './realtime/RealtimeConfiguration';
-import { RealtimeModel, RealtimeModels } from '../service/realtime/RealtimeModel';
+import { RealtimeModel } from '../service/realtime/RealtimeModel';
 import { XmaxRealtimeManaging } from './realtime/XmaxRealtimeManaging';
 import { XmaxRealtimeManager } from './realtime/XmaxRealtimeManager';
 import { XmaxStorageManaging } from './storage/XmaxStorageManaging';
@@ -100,12 +100,12 @@ export class XmaxClient {
   /**
    * Creates a realtime generation manager.
    *
-   * @param options The model and realtime configuration.
+   * @param configuration The model and realtime settings.
    *
    * @returns The manager for local streams, connections, and generation.
    */
   createRealtimeManager(
-    options: RealtimeConfiguration
+    configuration: RealtimeConfiguration
   ): XmaxRealtimeManaging {
     if (this.context === undefined) {
       throw new XmaxError(
@@ -114,18 +114,10 @@ export class XmaxClient {
       );
     }
 
-    const baseURL: string | undefined = options.model.baseURL;
-    const apiService: ApiServicing = baseURL === undefined
-      ? this.apiService
-      : new ApiService(
-        this.configuration.apiKey,
-        baseURL
-      );
-
     return new XmaxRealtimeManager(
       this.context,
-      options,
-      apiService
+      configuration,
+      this.apiService
     );
   }
 
@@ -153,13 +145,13 @@ export class XmaxClient {
   /**
    * Creates a media sizing service.
    *
-   * @param model The model defining media constraints; defaults to x2.0.
+   * @param model The model defining media constraints; defaults to x2.1.
    *
    * @returns The service for resolving model input dimensions.
    */
   createMediaService(
-    model: RealtimeModel = RealtimeModel.X2_0
+    model: RealtimeModel = RealtimeModel.X2_1
   ): MediaServicing {
-    return new MediaService(RealtimeModels.realtime(model));
+    return new MediaService(model);
   }
 }

@@ -9,6 +9,7 @@
 //
 
 import { CameraPosition } from '../../foundation/media/camera/CameraPosition';
+import { CameraDevice } from '../../foundation/media/MediaDevices';
 import { resolveStateTarget } from '../../foundation/state/StateTargetResolver';
 import { RealtimeVideoFormat } from './RealtimeVideoFormat';
 
@@ -20,6 +21,9 @@ class RealtimeVideoTrackMetadata {
 
   /** The track's camera position, absent for non-camera media. */
   position?: CameraPosition;
+
+  /** The active camera, when the track is backed by CameraKit. */
+  cameraDevice?: CameraDevice;
 
   /** Whether the bound layout is landscape. */
   isLandscape?: boolean;
@@ -72,9 +76,14 @@ export class RealtimeVideoTrack {
     return metadataByTrack.get(RealtimeVideoTrack.resolve(this))?.videoFormat;
   }
 
-  /** The track's front or rear camera position, or undefined for non-camera tracks. */
+  /** The track's front or rear camera position, when available. */
   get position(): CameraPosition | undefined {
     return metadataByTrack.get(RealtimeVideoTrack.resolve(this))?.position;
+  }
+
+  /** The active camera for this track, or undefined for other sources. */
+  get cameraDevice(): CameraDevice | undefined {
+    return metadataByTrack.get(RealtimeVideoTrack.resolve(this))?.cameraDevice;
   }
 
   /**
@@ -102,19 +111,20 @@ export class RealtimeVideoTrack {
 }
 
 /**
- * Updates local camera track position for SDK internals.
+ * Updates the camera associated with a local track.
  *
  * @param track The SDK video track handle.
- * @param position The active camera position.
+ * @param device The active camera.
  */
-export function updateRealtimeVideoTrackPosition(
+export function updateRealtimeVideoTrackCameraDevice(
   track: RealtimeVideoTrack,
-  position: CameraPosition
+  device: CameraDevice
 ): void {
   const metadata: RealtimeVideoTrackMetadata | undefined =
     metadataByTrack.get(RealtimeVideoTrack.resolve(track));
   if (metadata !== undefined) {
-    metadata.position = position;
+    metadata.position = device.position;
+    metadata.cameraDevice = device;
   }
 }
 

@@ -22,6 +22,7 @@ import { VideoFormat } from '../../foundation/media/video/VideoFormat';
 import { VideoFramePlane } from '../../foundation/media/video/VideoFramePlane';
 import { ImageSize } from '../../service/media/ImageSize';
 import { MediaServicing } from '../../service/media/MediaServicing';
+import { RealtimeModels } from '../../service/realtime/RealtimeModel';
 import { RealtimeVideoFormat } from '../../service/realtime/RealtimeVideoFormat';
 import { MediaTimeline } from '../MediaTimeline';
 import {
@@ -228,7 +229,7 @@ export class ImageSourceController implements ImageSourceControlling {
       new RealtimeVideoFormat(
         sourceSize.width,
         sourceSize.height,
-        this.mediaService.model.defaultFrameRate
+        RealtimeModels.realtime(this.mediaService.model).defaultFrameRate
       );
     if (!Number.isFinite(requestedFormat.fps) || requestedFormat.fps <= 0) {
       throw new XmaxError(

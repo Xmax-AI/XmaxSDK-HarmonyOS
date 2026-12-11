@@ -17,7 +17,9 @@ import {
   XmaxErrorCode
 } from '../foundation/errors/XmaxError';
 import { XmaxLogger } from '../foundation/logging/XmaxLogger';
-import { CameraPosition } from '../foundation/media/camera/CameraPosition';
+import { CameraInputConfiguration } from './camera/CameraInputConfiguration';
+import { RealtimeCamera } from '../service/realtime/RealtimeCameraInputs';
+import { RealtimeCameraRotation } from '../service/realtime/RealtimeCameraRotation';
 import { RtcManaging } from '../foundation/rtc/RtcManaging';
 import { CameraPreviewReadyHandler } from './camera/CameraPreviewReadyHandler';
 import { RealtimeMediaStream } from '../service/realtime/RealtimeMediaStream';
@@ -64,7 +66,7 @@ class ActiveLocalMediaSource {
   closing: boolean = false;
 
   /** The in-flight operation on this media source. */
-  operationPromise: Promise<RealtimeMediaStream> | null = null;
+  operationPromise: Promise<RealtimeMediaStream | void> | null = null;
 
   /** The shared Promise for stopping the active source. */
   stopPromise: Promise<void> | null = null;
@@ -283,28 +285,20 @@ export class MediaController implements MediaControlling {
    * Creates and owns a local camera source.
    *
    * @param videoFormat The camera stream output format.
-   * @param position The initial camera position.
-   * @param useMicrophone Whether to use the microphone; creation checks permission and connection
-   * starts capture.
-   * @param observeDisplayChange Whether to observe display changes; false preserves capture aspect
-   * ratio and orientation.
+   * @param configuration The capture devices and camera output settings.
    *
    * @returns The created camera stream.
    */
   createLocalCameraStream(
     videoFormat: RealtimeVideoFormat,
-    position: CameraPosition,
-    useMicrophone: boolean = false,
-    observeDisplayChange: boolean = true
+    configuration: CameraInputConfiguration
   ): Promise<RealtimeMediaStream> {
     return this.createSource(
       this.cameraController,
       (): Promise<RealtimeMediaStream> =>
         this.cameraController.createLocalCameraStream(
           videoFormat,
-          position,
-          useMicrophone,
-          observeDisplayChange
+          configuration
         )
     );
   }
@@ -321,6 +315,10 @@ export class MediaController implements MediaControlling {
     const source: ActiveLocalMediaSource | null = this.activeSource;
     return source !== null && source.controller === this.cameraController && !source.closing ?
       this.cameraController.currentZoom : undefined;
+  }
+
+  get cameraWarmupMs(): number {
+    return this.activeSource?.controller === this.cameraController ? this.cameraController.warmupMs : 0;
   }
 
   /** Changes zoom on the owned camera source. */
@@ -353,18 +351,28 @@ export class MediaController implements MediaControlling {
     );
   }
 
+  /** Changes camera rotation in the current capture session. */
+  setCameraRotation(rotation: RealtimeCameraRotation): void {
+    this.requireAvailableCameraSource();
+    this.cameraController.setRotation(rotation);
+  }
+
   /** Starts the current camera microphone on connection, if enabled. */
-  startMicrophoneCapture(): void {
+  async startMicrophoneCapture(): Promise<void> {
     if (this.activeSource?.controller === this.cameraController) {
-      this.cameraController.startMicrophoneCapture();
+      await this.cameraController.startMicrophoneCapture();
     }
   }
 
   /** Stops camera microphone capture while retaining reconnection settings. */
-  stopMicrophoneCapture(): void {
+  async stopMicrophoneCapture(): Promise<void> {
     if (this.activeSource?.controller === this.cameraController) {
-      this.cameraController.stopMicrophoneCapture();
+      await this.cameraController.stopMicrophoneCapture();
     }
+  }
+
+  switchMicrophone(deviceId?: string): Promise<void> {
+    return this.updateCameraSource((): Promise<void> => this.cameraController.switchMicrophone(deviceId));
   }
 
   /**
@@ -381,10 +389,15 @@ export class MediaController implements MediaControlling {
    *
    * @returns The local stream after camera switching.
    */
-  switchCamera(): Promise<RealtimeMediaStream> {
+  switchCamera(selection: RealtimeCamera): Promise<RealtimeMediaStream> {
     return this.updateCameraSource(
-      (): Promise<RealtimeMediaStream> => this.cameraController.switchCamera()
+      (): Promise<RealtimeMediaStream> => this.cameraController.switchCamera(selection)
     );
+  }
+
+  cameraToggleTarget(): RealtimeCamera {
+    this.requireAvailableCameraSource();
+    return this.cameraController.toggleTarget();
   }
 
   /**
@@ -576,9 +589,24 @@ export class MediaController implements MediaControlling {
    *
    * @returns The updated local stream.
    */
-  private async updateCameraSource(
-    update: LocalMediaCreation
-  ): Promise<RealtimeMediaStream> {
+  private async updateCameraSource<T extends RealtimeMediaStream | void>(
+    update: () => Promise<T>
+  ): Promise<T> {
+    const source: ActiveLocalMediaSource = this.requireAvailableCameraSource();
+    const updatePromise: Promise<T> = update();
+    source.operationPromise = updatePromise;
+
+    try {
+      return await updatePromise;
+    } finally {
+      if (source.operationPromise === updatePromise) {
+        source.operationPromise = null;
+      }
+    }
+  }
+
+  /** Resolves the camera source for an exclusive capture update. */
+  private requireAvailableCameraSource(): ActiveLocalMediaSource {
     const source: ActiveLocalMediaSource | null = this.activeSource;
     if (source === null || source.controller !== this.cameraController) {
       throw new XmaxError(
@@ -593,16 +621,7 @@ export class MediaController implements MediaControlling {
       );
     }
 
-    const updatePromise: Promise<RealtimeMediaStream> = update();
-    source.operationPromise = updatePromise;
-
-    try {
-      return await updatePromise;
-    } finally {
-      if (source.operationPromise === updatePromise) {
-        source.operationPromise = null;
-      }
-    }
+    return source;
   }
 
   /**
@@ -684,7 +703,7 @@ export class MediaController implements MediaControlling {
   private async performStop(
     source: ActiveLocalMediaSource
   ): Promise<void> {
-    const operationPromise: Promise<RealtimeMediaStream> | null =
+    const operationPromise: Promise<RealtimeMediaStream | void> | null =
       source.operationPromise;
     if (operationPromise !== null) {
       try {

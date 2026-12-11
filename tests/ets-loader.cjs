@@ -60,6 +60,7 @@ function loadEts(stubs = {}, globals = {}) {
         PixelMapFormat: { RGBA_8888: 0 },
         createPixelMap: async () => ({ release: async () => {} })
       } };
+      if (spec === '@kit.AudioKit') return { audio: {} };
       if (spec.startsWith('@')) throw new Error(`Missing platform stub: ${spec}`);
       return load(path.resolve(path.dirname(full), `${spec}.ets`));
     };

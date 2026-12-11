@@ -2,16 +2,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loadEts } = require('./ets-loader.cjs');
 
-function fixture(name = 'x2.0-sla') {
+function fixture(name = 'x2.1') {
   const load = loadEts({
     '@kit.ArkUI': { UIUtils: { getTarget: value => value } },
     XmaxLogger: { XmaxLogger: { error() {} } }
   });
   const { MediaService } = load('service/media/MediaService.ets');
-  const { RealtimeModels } = load('service/realtime/RealtimeModel.ets');
   const { ImageSize: Size } = load('service/media/ImageSize.ets');
   const { RealtimeVideoFormat: Format } = load('service/realtime/RealtimeVideoFormat.ets');
-  return { load, Size, Format, service: new MediaService(RealtimeModels.realtime(name)) };
+  return { load, Size, Format, service: new MediaService(name) };
 }
 
 test('images and videos preserve ratio within the model pixel budget, independently of generation buckets', () => {
@@ -65,19 +64,12 @@ test('media does not inherit generation minimum area or 32 alignment and only ca
   assert.equal(large.width * 9, large.height * 16);
 });
 
-test('return sizing combines a downlink bound and optional interpolation limit, preserving the media ratio', () => {
+test('return sizing applies the downlink bounds without upscaling the source', () => {
   const { service, Size } = fixture();
   const source = new Size(1080, 1920), bound = new Size(864, 1536);
   assert.deepEqual(service.resolveTargetSize(source, bound), bound);
-  assert.deepEqual(service.resolveTargetSize(source, bound, true), new Size(684, 1216));
-  for (const [w, h, width, height] of [[720, 1280, 684, 1216], [832, 1472, 676, 1196],
-    [1024, 1920, 672, 1260], [1120, 1120, 948, 948], [640, 480, 640, 480]]) {
-    const size = new Size(w, h);
-    const result = service.resolveTargetSize(size, new Size(10000, 10000), true);
-    assert.deepEqual(result, new Size(width, height));
-    assert.ok(result.width * result.height <= 900000);
-    assert.equal(result.width * h, result.height * w);
-  }
+  assert.deepEqual(service.resolveTargetSize(source, new Size(540.5, 720.5)), new Size(396, 704));
+  assert.deepEqual(service.resolveTargetSize(source, new Size(2000, 2000)), source);
   assert.deepEqual(service.resolveTargetSize(new Size(802, 600), new Size(802, 600)), new Size(800, 600));
 });
 
