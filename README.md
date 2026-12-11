@@ -237,9 +237,9 @@ Use your front camera to turn yourself into a character from a reference image i
 ```ts
 import { common } from '@kit.AbilityKit'
 import {
-  RealtimeConfiguration, RealtimeContext, RealtimeModel,
-  RealtimeVideoTrack, XmaxClient, XmaxConfiguration, XmaxEnvironment,
-  XmaxRealtimeDualVideo
+  CameraPosition, RealtimeCamera, RealtimeCameraRatio, RealtimeConfiguration,
+  RealtimeContext, RealtimeMicrophone, RealtimeModel, RealtimeVideoTrack,
+  XmaxClient, XmaxConfiguration, XmaxEnvironment, XmaxRealtimeDualVideo
 } from '@xmax/sdk'
 
 // Initialize the client
@@ -267,7 +267,11 @@ videoPreview() {
 }
 
 // Create a camera stream and bind the preview
-const localStream = await realtime.createLocalCameraStream()
+const localStream = await realtime.createLocalCameraStream(
+  RealtimeCameraRatio.RATIO_9_16,
+  RealtimeCamera.position(CameraPosition.FRONT),
+  RealtimeMicrophone.DISABLED
+)
 this.localTrack = localStream.videoTrack
 
 // Once the preview is ready, start generation and display the result
@@ -280,12 +284,6 @@ this.remoteTrack = remoteStream.videoTrack
 // Run the following when generation is no longer needed
 await realtime.close()
 ```
-
-Choose `RealtimeModel.X2_0`, `X2_1`, `X2_1_FLASH`, `X2_2`, or `X2_2_FLASH`. The SDK sends
-the matching ID from `x2.0`, `x2.1`, `x2.1-flash`, `x2.2`, and `x2.2-flash`.
-Use `X2_2` for new integrations with the standard model and `X2_2_FLASH` for Flash.
-`X2_0`, `X2_1`, and `X2_1_FLASH` are deprecated.
-Realtime session requests select VeRTC (`vertc`).
 
 <br>
 
