@@ -1510,25 +1510,26 @@ test('XLab ignores an obsolete camera format completion after page closure', asy
 
 test('XLab records only while generating, attaches the unified receiver on demand and saves once', async () => {
   const f = exampleFixture(), vm = f.viewModel;
-  vm.toggleRecording({}); assert.equal(f.recorders.length, 0);
+  await vm.toggleRecording({}); assert.equal(f.recorders.length, 0);
   await vm.connect({});
   assert.equal(f.calls.mediaListener, undefined);
-  vm.toggleRecording({}); assert.equal(f.recorders.length, 0);
+  await vm.toggleRecording({}); assert.equal(f.recorders.length, 0);
   await f.manager.startGeneration(vm.localStream, new f.Context('prompt'));
-  vm.toggleRecording({});
+  await vm.toggleRecording({});
   const recorder = f.recorders[0];
   assert.equal(vm.state.recordingState, 'recording');
   const listener = f.calls.mediaListener;
   listener({ streamId: 'result', timestampUs: 10 });
   assert.equal(recorder.frames.length, 1);
   recorder.stopGate = deferred();
-  vm.toggleRecording({}); vm.toggleRecording({});
+  const stopping = vm.toggleRecording({});
+  await vm.toggleRecording({});
   assert.equal(vm.state.recordingState, 'saving');
   assert.equal(f.calls.mediaListener, null);
   listener({ streamId: 'result', timestampUs: 20 });
   assert.equal(recorder.frames.length, 1);
   assert.equal(f.recorders.length, 1);
-  recorder.stopGate.resolve(); await vm.recordingCompletion;
+  recorder.stopGate.resolve(); await stopping;
   assert.equal(recorder.saved, true);
   assert.equal(recorder.removed, true);
   assert.equal(vm.state.recordingState, 'idle');
@@ -1539,7 +1540,7 @@ test('XLab automatically finishes recording when generation stops without closin
   const f = exampleFixture(), vm = f.viewModel;
   await vm.connect({});
   await f.manager.startGeneration(vm.localStream, new f.Context('prompt'));
-  vm.toggleRecording({});
+  await vm.toggleRecording({});
   await f.manager.disconnect(); await vm.recordingCompletion;
   assert.equal(f.recorders[0].stopped, true);
   assert.equal(f.recorders[0].saved, true);
@@ -1552,7 +1553,7 @@ test('XLab isolates recording failures from generation and ignores obsolete medi
   vm.onMessage = message => messages.push(message);
   await vm.connect({});
   await f.manager.startGeneration(vm.localStream, new f.Context('prompt'));
-  vm.toggleRecording({});
+  await vm.toggleRecording({});
   const recorder = f.recorders[0], listener = f.calls.mediaListener;
   recorder.cancelGate = deferred();
   recorder.appendError = new Error('queue full');
@@ -1563,7 +1564,7 @@ test('XLab isolates recording failures from generation and ignores obsolete medi
   recorder.onError('late native failure');
   assert.equal(messages.length, 1);
   recorder.cancelGate.resolve(); await vm.recordingCompletion;
-  vm.toggleRecording({});
+  await vm.toggleRecording({});
   listener({}); recorder.onError('obsolete');
   assert.equal(vm.state.recordingState, 'recording');
   assert.equal(f.recorders[1].frames.length, 0);
@@ -1577,9 +1578,10 @@ test('XLab exit during finalization suppresses the save dialog and waits asynchr
   const f = exampleFixture(), vm = f.viewModel;
   await vm.connect({});
   await f.manager.startGeneration(vm.localStream, new f.Context('prompt'));
-  vm.toggleRecording({});
+  await vm.toggleRecording({});
   const recorder = f.recorders[0]; recorder.stopGate = deferred();
-  vm.toggleRecording({});
+  void vm.toggleRecording({});
+  await settle();
   const closing = vm.disconnect();
   await settle();
   assert.equal(f.calls.mediaListener, null);

@@ -9,6 +9,7 @@
 //
 
 import { ImageSize } from '../service/media/ImageSize';
+import { GenerationFrameMetadata } from '../foundation/media/video/GenerationFrameMetadata';
 import { RealtimeVideoFrame } from '../foundation/media/video/RealtimeVideoFrame';
 import { RealtimeMediaFrameListener } from '../service/realtime/RealtimeMediaFrame';
 import { image } from '@kit.ImageKit';
@@ -85,6 +86,9 @@ export class RenderController implements RenderControlling {
   /** The current remote result stream. */
   private remoteStream: RemoteStream | null = null;
 
+  /** The generation task identifier without its SEI query parameters. */
+  private remoteTaskId?: string;
+
   // Video readiness and frame observation
 
   /** Whether a usable result frame has arrived for this binding. */
@@ -141,8 +145,12 @@ export class RenderController implements RenderControlling {
       }
     );
 
-    rtcManager.setRemoteVideoFrameListener((stream: RemoteStream, copyFrame: () => RealtimeVideoFrame): void => {
+    rtcManager.setRemoteVideoFrameListener((stream: RemoteStream, copyFrame: () => RealtimeVideoFrame,
+      metadata?: GenerationFrameMetadata): void => {
       if (this.remoteStream?.key() !== stream.key() || this.remoteFrameError !== null) {
+        return;
+      }
+      if (this.remoteTaskId !== undefined && metadata !== undefined && metadata.taskId.split('?')[0] !== this.remoteTaskId) {
         return;
       }
 
@@ -165,7 +173,8 @@ export class RenderController implements RenderControlling {
         if (streamId !== undefined) {
           this.mediaFrameDispatcher.dispatchVideo(
             frame,
-            streamId
+            streamId,
+            metadata
           );
         }
       } catch (error) {
@@ -300,12 +309,15 @@ export class RenderController implements RenderControlling {
    * Updates the remote RTC stream to render.
    *
    * @param stream The remote stream, or null to clear it.
+   * @param taskId The task expected on generation video frames.
    */
   setRemoteStream(
-    stream: RemoteStream | null
+    stream: RemoteStream | null,
+    taskId?: string
   ): void {
     this.resetRemoteFrameWait();
     this.remoteStream = stream;
+    this.remoteTaskId = stream !== null ? taskId?.split('?')[0] : undefined;
     this.remoteFrameDeliveryActive = stream !== null;
     this.mediaFrameDispatcher.setStream(stream !== null);
     this.remoteVideoController.setRemoteStream(stream);
@@ -386,6 +398,7 @@ export class RenderController implements RenderControlling {
 
     const stream: RemoteStream | null = this.remoteStream;
     this.remoteStream = null;
+    this.remoteTaskId = undefined;
     this.remoteFrameReady = false;
     this.remoteFrameError = null;
 

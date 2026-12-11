@@ -51,6 +51,7 @@ import {
 } from '../errors/XmaxError';
 import { XmaxLogger } from '../logging/XmaxLogger';
 import { CameraPosition } from '../media/camera/CameraPosition';
+import { GenerationFrameMetadata } from '../media/video/GenerationFrameMetadata';
 import { VideoFrame } from '../media/video/VideoFrame';
 import { VideoContentMode } from '../media/video/VideoContentMode';
 import { RequestCancellation } from '../runtime/RequestCancellation';
@@ -296,10 +297,13 @@ export class RtcManager implements RtcManaging {
           key.room_id,
           key.user_id
         );
-        if (this.observedRemoteStreams.has(stream.key())) {
-          this.remoteVideoFrameListener?.(
+        const listener: RtcRemoteVideoFrameListener | null = this.remoteVideoFrameListener;
+        if (listener !== null && this.observedRemoteStreams.has(stream.key())) {
+          const timestampUs: number = xmaxVideoNative.getRtcMediaTimeUs();
+          listener(
             stream,
-            () => RtcVideoConverter.copyRemoteFrame(frame)
+            () => RtcVideoConverter.copyRemoteFrame(frame, timestampUs),
+            GenerationFrameMetadata.decode(frame.sei_data)
           );
         }
       }

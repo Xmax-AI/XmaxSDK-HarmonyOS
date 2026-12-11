@@ -99,6 +99,7 @@ export { XMAX_SDK_VERSION } from './src/main/ets/foundation/runtime/SDKVersion';
 
 export { RealtimeVideoFrame } from './src/main/ets/foundation/media/video/RealtimeVideoFrame';
 export { RealtimeAudioFrame, RealtimeMediaFrame, RealtimeMediaFrameListener } from './src/main/ets/service/realtime/RealtimeMediaFrame';
+export { RealtimeRoomMessage, RealtimeRoomMessageListener } from './src/main/ets/service/realtime/RealtimeRoomMessage';
 export { VideoFramePlane } from './src/main/ets/foundation/media/video/VideoFramePlane';
 export { VideoPixelFormat } from './src/main/ets/foundation/media/video/VideoPixelFormat';
 export { VideoRotation } from './src/main/ets/foundation/media/video/VideoRotation';

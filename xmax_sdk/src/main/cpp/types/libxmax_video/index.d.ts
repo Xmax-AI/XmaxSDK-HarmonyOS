@@ -143,7 +143,7 @@ export interface NativeRtcRemoteAudioObserver {
   close(): void;
 }
 
-/** Receives owned PCM with the original native audio timestamp and queue-loss information. */
+/** Receives owned PCM with the receiver clock timestamp and queue-loss information. */
 type NativeRtcRemoteAudioListener = (
   roomId: string,
   userId: string,
@@ -157,6 +157,9 @@ type NativeRtcRemoteAudioListener = (
 
 /** ArkTS bridges for native camera receiving, RTC PCM, and audio/video file decoding. */
 interface XmaxVideoNative {
+
+  /** Reads the same monotonic receiver clock used by the native PCM observer. */
+  getRtcMediaTimeUs(): number;
 
   /** Registers unmixed PCM observation using the opaque native handle of the leased RTC engine. */
   createRtcRemoteAudioObserver(

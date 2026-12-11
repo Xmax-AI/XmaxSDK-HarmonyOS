@@ -43,16 +43,18 @@ export class RtcVideoConverter {
    * lifetime.
    *
    * @param frame The native I420 RTC frame whose pixels must be copied before the callback returns.
+   * @param timestampUs The receiver time to assign to the copied pixels, in microseconds.
    *
    * @returns The owned video frame for your app.
    */
   static copyRemoteFrame(
-    frame: IVideoFrame
+    frame: IVideoFrame,
+    timestampUs: number = frame.timestamp_us
   ): RealtimeVideoFrame {
     if (frame.pixel_format !== RtcVideoPixelFormat.kVideoPixelFormatI420 ||
       !Number.isSafeInteger(frame.width) || !Number.isSafeInteger(frame.height) ||
       frame.width <= 0 || frame.height <= 0 || frame.width > 32768 || frame.height > 32768 ||
-      !Number.isFinite(frame.timestamp_us) || frame.timestamp_us < 0 || frame.number_of_planes !== 3) {
+      !Number.isFinite(timestampUs) || timestampUs < 0 || frame.number_of_planes !== 3) {
       throw new XmaxError(
         XmaxErrorCode.RTC_ERROR,
         'Invalid remote I420 video frame'
@@ -110,7 +112,7 @@ export class RtcVideoConverter {
       frame.height,
       VideoPixelFormat.I420,
       planes,
-      frame.timestamp_us,
+      timestampUs,
       rotation
     );
   }

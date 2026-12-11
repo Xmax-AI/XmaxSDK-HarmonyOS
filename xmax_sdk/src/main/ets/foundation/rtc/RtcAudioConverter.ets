@@ -15,7 +15,7 @@ import { RtcRemoteAudioFrame } from './RtcRemoteAudioFrame';
 /** The PCM metadata needed from native RTC delivery or a platform callback adapter. */
 export interface RtcAudioFrameData {
 
-  /** The original native audio time, in microseconds. */
+  /** The native receiver time, in microseconds. */
   timestamp_us: number;
 
   /** The per-channel sample rate, in Hz. */

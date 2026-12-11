@@ -12,6 +12,7 @@ import { RealtimeVideoFrame } from '../media/video/RealtimeVideoFrame';
 import { image } from '@kit.ImageKit';
 import { AudioFrame } from '../media/audio/AudioFrame';
 import { CameraPosition } from '../media/camera/CameraPosition';
+import { GenerationFrameMetadata } from '../media/video/GenerationFrameMetadata';
 import { VideoFrame } from '../media/video/VideoFrame';
 import { VideoContentMode } from '../media/video/VideoContentMode';
 import { RequestCancellation } from '../runtime/RequestCancellation';
@@ -38,17 +39,19 @@ export type RtcRemoteVideoRenderedListener = (
  *
  * @param stream The remote stream that produced the frame.
  * @param copyFrame The on-demand native frame copier, valid only during the callback.
+ * @param metadata The generation identity from this decoded frame, when present.
  */
 export type RtcRemoteVideoFrameListener = (
   stream: RemoteStream,
-  copyFrame: () => RealtimeVideoFrame
+  copyFrame: () => RealtimeVideoFrame,
+  metadata?: GenerationFrameMetadata
 ) => void;
 
 /**
  * Observes one user's PCM and an on-demand copier valid only during the RTC callback.
  *
  * @param stream The room and user that produced the packet.
- * @param copyFrame The copier producing owned PCM and preserving its native audio timestamp.
+ * @param copyFrame The copier producing owned PCM with its receiver-clock timestamp.
  */
 export type RtcRemoteAudioFrameListener = (
   stream: RemoteStream,

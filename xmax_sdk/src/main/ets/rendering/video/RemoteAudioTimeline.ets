@@ -30,7 +30,7 @@ export class ResolvedRemoteAudioFrame {
   }
 }
 
-/** Advances PCM by sample count without independently zeroing the native audio origin. */
+/** Advances PCM by sample count while retaining its offset from the video receiver clock. */
 export class RemoteAudioTimeline {
 
   /** The native clock anchor for the current continuous run, in microseconds. */
@@ -56,7 +56,7 @@ export class RemoteAudioTimeline {
   /**
    * Resolves validated PCM, re-anchoring format changes or native clock differences over 100 ms.
    *
-   * @param frame The owned PCM packet and provider-defined audio timestamp.
+   * @param frame The owned PCM packet and its receiver-clock timestamp.
    */
   resolve(
     frame: RtcRemoteAudioFrame

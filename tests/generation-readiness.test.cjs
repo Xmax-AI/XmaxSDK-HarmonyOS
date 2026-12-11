@@ -160,7 +160,7 @@ function fixture(t, timingOptions = {}) {
       return { pending, task: messages.filter(m => m.event === 'start').at(-1)?.uid };
     },
     sei(task, stream = remote) { rtc.listener.onSeiMessageReceived(stream, task); },
-    frame(stream = remote, copyFrame) { rtc.frameListener(stream, copyFrame); },
+    frame(stream = remote, copyFrame, metadata) { rtc.frameListener(stream, copyFrame, metadata); },
     runTimer(ms) {
       const entries = [...timers].filter(([, timer]) => timer.ms === ms);
       assert.equal(entries.length, 1);
@@ -258,6 +258,83 @@ test('cancelled startup emits no timing report and a retry ignores the old task 
   assert.equal(f.timingLogs.length, 1);
   assert.match(f.timingLogs[0].message, /总耗时：35.0 ms/);
   assert.match(f.timingLogs[0].message, /等待远端流：30.0 ms/);
+});
+
+test('the public room listener decodes peer and service events and survives a room change', async t => {
+  const f = fixture(t), received = [];
+  await f.manager.setRoomMessageListener(message => received.push(message));
+  const local = await f.manager.createLocalCameraStream();
+  await f.manager.connect(local);
+  const event = '{ "event": "result_note", "uid": "task-123?os=harmonyos", "text": "已完成" }';
+  f.rtc.listener.onRoomSignalReceived('user', event);
+  f.rtc.listener.onRoomSignalReceived('bot', 'not json');
+  f.rtc.listener.onRoomSignalReceived('bot', '{"event":123}');
+  f.rtc.listener.onRoomSignalReceived('bot', event);
+  f.rtc.listener.onRoomSignalReceived('peer', '{"event":"peer_event","uid":42,"user_id":"another"}');
+  assert.deepEqual(received.map(message => [message.senderUserId, message.isFromGenerationService,
+    message.event, message.taskId]), [
+    ['bot', true, 'result_note', 'task-123?os=harmonyos'], ['peer', false, 'peer_event', undefined]
+  ]);
+  assert.equal(Buffer.from(received[0].payload).toString('utf8'), event);
+  await f.manager.disconnect();
+  f.rtc.listener.onRoomSignalReceived('bot', event);
+  assert.equal(received.length, 2);
+  await f.manager.connect(local);
+  f.rtc.listener.onRoomSignalReceived('bot', event);
+  assert.equal(received.length, 3);
+  await f.manager.setRoomMessageListener(null);
+  f.rtc.listener.onRoomSignalReceived('bot', event);
+  assert.equal(received.length, 3);
+});
+
+test('uplink and downlink expose the exact identity of an accepted index-tagged frame', async t => {
+  const f = fixture(t), uplink = [], downlink = [];
+  await f.manager.setLocalMediaFrameListener(frame => uplink.push(frame));
+  await f.manager.setRemoteMediaFrameListener(frame => downlink.push(frame));
+  const first = await f.begin();
+  const { VideoFramePlane } = f.load('foundation/media/video/VideoFramePlane.ets');
+  const { RealtimeVideoFrame } = f.load('foundation/media/video/RealtimeVideoFrame.ets');
+  const { GenerationFrameMetadata } = f.load('foundation/media/video/GenerationFrameMetadata.ets');
+  const raw = Uint8Array.of(99, 10, 20, 30, 40, 50, 60);
+  const frame = {
+    format: { width: 2, height: 2, pixelFormat: 'nv12' }, timestampUs: 500, rotation: 0,
+    planes: [new VideoFramePlane(raw.buffer, 2, 1, 4), new VideoFramePlane(raw.buffer, 2, 5, 2)]
+  };
+
+  f.rtc.acceptVideo = false;
+  f.manager.streamController.pushLocalVideoFrame(frame);
+  assert.equal(Buffer.from(f.rtc.sentVideoSei[0]).toString('utf8'), `${first.task}&index=0`);
+  assert.equal([...f.timers.values()].some(timer => timer.ms === 0), false);
+
+  f.rtc.acceptVideo = true;
+  f.manager.streamController.pushLocalVideoFrame(frame);
+  const wire = f.rtc.sentVideoSei[1];
+  assert.equal(Buffer.from(wire).toString('utf8'), `${first.task}&index=1`);
+  raw.fill(0);
+  f.runTimer(0);
+  assert.equal(uplink.length, 1);
+  assert.equal(uplink[0].taskId, first.task);
+  assert.equal(uplink[0].frameId, 1);
+  assert.equal(uplink[0].timestampUs, 500);
+  assert.deepEqual([...new Uint8Array(uplink[0].content.planes[0].data)], [10, 20, 30, 40]);
+
+  f.sei(first.task);
+  f.frame(f.remote, () => { throw new Error('A stale frame must not be copied'); },
+    new GenerationFrameMetadata('task-old', 1));
+  await settle();
+  assert.equal(f.manager.currentState.connectionState, f.State.CONNECTED);
+  assert.equal([...f.timers.values()].some(timer => timer.ms === 0), false);
+  f.frame(f.remote, () => new RealtimeVideoFrame(2, 2, 'i420', [], 600, 0),
+    GenerationFrameMetadata.decode(wire.buffer));
+  assert.ok((await first.pending).value);
+  f.runTimer(0);
+  assert.equal(downlink.length, 1);
+  assert.deepEqual([downlink[0].taskId, downlink[0].frameId], [uplink[0].taskId, uplink[0].frameId]);
+
+  f.manager.streamController.pushLocalVideoFrame(frame);
+  await f.manager.stopGeneration();
+  assert.equal(uplink.length, 1);
+  assert.equal([...f.timers.values()].some(timer => timer.ms === 0), false);
 });
 
 test('generation confirmation and first-frame timeouts report the correct stage without changing the error', async t => {
@@ -647,6 +724,7 @@ test('RTC bridge observes postprocessed main-stream frames only while armed and 
     setRemoteVideoSinkWithConfig(key, config, enabled) { sinks.push({ key, config, enabled }); return 0; }
   };
   const load = loadEts({
+    'libxmax_video.so': { default: { getRtcMediaTimeUs: () => 3500000 } },
     '@kit.ArkTS': { util: { TextDecoder: { create: () => ({
       decodeToString: bytes => Buffer.from(bytes).toString('utf8')
     }) } } },
@@ -693,15 +771,20 @@ test('RTC bridge observes postprocessed main-stream frames only while armed and 
   rtc.observeRemoteVideoFrames(stream, true);
   onFrame(key, 1, frame);
   assert.equal(received.length, 2);
-  let copied;
-  rtc.setRemoteVideoFrameListener((stream, copyFrame) => { received.push(stream.key()); copied = copyFrame(); });
+  let copied, metadata;
+  rtc.setRemoteVideoFrameListener((stream, copyFrame, identity) => {
+    received.push(stream.key()); copied = copyFrame(); metadata = identity;
+  });
   const pixels = Uint8Array.from([10, 20, 30, 40]);
   onFrame(key, 1, { width: 2, height: 2, rotation: 0, timestamp_us: 999,
     pixel_format: 1, number_of_planes: 3, plane_stride: [2, 1, 1],
+    sei_data: Uint8Array.from(Buffer.from('task-result?os=ios&frameId=17')).buffer,
     plane_data: [pixels.buffer, Uint8Array.of(50).buffer, Uint8Array.of(60).buffer] });
   pixels.fill(0); // RTC may recycle its buffers after this callback returns.
   assert.deepEqual([...new Uint8Array(copied.planes[0].data)], [10, 20, 30, 40]);
-  assert.equal(copied.timestampUs, 999);
+  assert.equal(copied.timestampUs, 3500000);
+  assert.equal(metadata.taskId, 'task-result?os=ios');
+  assert.equal(metadata.frameId, 17);
   assert.equal(received.length, 3);
   await rtc.destroy();
   assert.equal(handlers.has('onRemoteVideoFrame'), false);

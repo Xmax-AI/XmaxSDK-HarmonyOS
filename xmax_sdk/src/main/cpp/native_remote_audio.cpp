@@ -10,6 +10,7 @@
 
 #include "native_remote_audio.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -25,6 +26,12 @@
 namespace xmax {
 namespace {
 
+/** The receiver clock shared by remote audio callbacks and ArkTS video callbacks. */
+int64_t RemoteMediaTimestampUs() {
+  return std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 /** The shared delivery revision and byte budget, retained until queued PCM has been released. */
 struct AudioDelivery {
   std::mutex mutex;
@@ -35,7 +42,7 @@ struct AudioDelivery {
   std::unordered_set<std::string> dropped;
 };
 
-/** An owned native PCM packet, including the native timestamp omitted by some RTC ArkTS bridges. */
+/** An owned native PCM packet and its receiver-side presentation time. */
 struct AudioPacket {
   std::shared_ptr<AudioDelivery> delivery;
   uint64_t revision = 0;
@@ -134,13 +141,13 @@ public:
 
   /** Copies only unmixed remote PCM; capture and mixed output are intentionally ignored. */
   void onRemoteUserAudioFrame(const bytertc::RemoteStreamKey &key, const bytertc::IAudioFrame &frame) override {
+    const int64_t timestamp = RemoteMediaTimestampUs();
     if (!key.room_id || !key.user_id || key.stream_index != bytertc::StreamIndex::kStreamIndexMain) return;
     std::string identity;
     try {
       identity = std::string(key.room_id) + '\0' + key.user_id;
       const int rate = static_cast<int>(frame.sampleRate()), channels = static_cast<int>(frame.channel());
       const int size = frame.dataSize();
-      const int64_t timestamp = frame.timestampUs();
       const uint8_t *source = frame.data();
       const int samples = channels > 0 ? size / (channels * 2) : 0;
       if (frame.frameType() != bytertc::AudioFrameType::kAudioFrameTypePCM16 ||
@@ -297,9 +304,12 @@ napi_value Create(napi_env env, napi_callback_info info) {
 } // namespace
 
 void DefineNativeRemoteAudio(napi_env env, napi_value exports) {
-  const napi_property_descriptor property{
-      "createRtcRemoteAudioObserver", nullptr, Create, nullptr, nullptr, nullptr, napi_default, nullptr};
-  napi_define_properties(env, exports, 1, &property);
+  const napi_property_descriptor properties[] = {
+      {"createRtcRemoteAudioObserver", nullptr, Create, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"getRtcMediaTimeUs", nullptr, [](napi_env env, napi_callback_info) {
+        return Number(env, RemoteMediaTimestampUs());
+      }, nullptr, nullptr, nullptr, napi_default, nullptr}};
+  napi_define_properties(env, exports, 2, properties);
 }
 
 } // namespace xmax

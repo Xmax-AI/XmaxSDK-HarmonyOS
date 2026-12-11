@@ -12,7 +12,7 @@ import { VideoFramePlane } from './VideoFramePlane';
 import { VideoPixelFormat } from './VideoPixelFormat';
 import { VideoRotation } from './VideoRotation';
 
-/** Raw video pixels for remote output or external input, without view cropping or UI overlays. */
+/** Raw video pixels for local input, submitted frames, or remote output. */
 export class RealtimeVideoFrame {
 
   /** The buffer width before rotation, in pixels. */

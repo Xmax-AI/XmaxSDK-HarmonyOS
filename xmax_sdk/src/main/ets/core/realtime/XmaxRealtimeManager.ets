@@ -21,6 +21,7 @@ import {
   LocalVideoPlaybackStateListener
 } from '../../service/realtime/LocalVideoPlaybackState';
 import { RealtimeMediaFrameListener } from '../../service/realtime/RealtimeMediaFrame';
+import { RealtimeRoomMessageListener } from '../../service/realtime/RealtimeRoomMessage';
 import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import {
@@ -189,8 +190,8 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
       requestedModel === configuration.model ? new RealtimeEventRelayService(apiService) : undefined;
     this.streamController = new StreamController(
       this.rtcManager,
-      (stream): void => {
-        this.renderController.setRemoteStream(stream);
+      (stream, taskId): void => {
+        this.renderController.setRemoteStream(stream, taskId);
       },
       (error: XmaxError): void => {
         this.handleRuntimeError(
@@ -361,10 +362,24 @@ export class XmaxRealtimeManager implements XmaxRealtimeManaging {
     }
   }
 
-  /** Sets unified remote PCM and video delivery. */
-  setRemoteMediaFrameListener(
+  /** Sets a listener for decoded events from the active room. */
+  async setRoomMessageListener(
+    listener: RealtimeRoomMessageListener | null
+  ): Promise<void> {
+    this.streamController.setRoomMessageListener(listener);
+  }
+
+  /** Sets a listener for accepted generation uplink frames. */
+  async setLocalMediaFrameListener(
     listener: RealtimeMediaFrameListener | null
-  ): void {
+  ): Promise<void> {
+    this.streamController.setLocalMediaFrameListener(listener);
+  }
+
+  /** Sets unified remote PCM and video delivery. */
+  async setRemoteMediaFrameListener(
+    listener: RealtimeMediaFrameListener | null
+  ): Promise<void> {
     try {
       this.renderController.setRemoteMediaFrameListener(listener);
     } catch (error) {

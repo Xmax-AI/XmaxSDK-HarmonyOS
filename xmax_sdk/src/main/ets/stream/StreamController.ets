@@ -22,17 +22,22 @@ import {
   XmaxErrorCode,
   XmaxErrorListener
 } from '../foundation/errors/XmaxError';
-import { util } from '@kit.ArkTS';
 import { AudioFrame } from '../foundation/media/audio/AudioFrame';
+import { GenerationFrameMetadata } from '../foundation/media/video/GenerationFrameMetadata';
+import { RealtimeVideoFrame } from '../foundation/media/video/RealtimeVideoFrame';
 import { VideoFrame } from '../foundation/media/video/VideoFrame';
+import { VideoFramePlane } from '../foundation/media/video/VideoFramePlane';
 import { RemoteStream } from '../foundation/rtc/RemoteStream';
 import { RtcEventListener } from '../foundation/rtc/RtcEventListener';
 import { RtcManaging } from '../foundation/rtc/RtcManaging';
+import { RealtimeMediaFrameDispatcher } from '../rendering/video/RealtimeMediaFrameDispatcher';
 import { RealtimeContext } from '../service/realtime/RealtimeContext';
 import { RealtimeEventRelayService } from '../service/realtime/RealtimeEventRelayService';
+import { RealtimeMediaFrameListener } from '../service/realtime/RealtimeMediaFrame';
 import { RealtimeNetworkQualityListener } from '../service/realtime/RealtimeNetworkQuality';
 import { RealtimePerformanceAlarmListener } from '../service/realtime/RealtimePerformanceAlarm';
 import { RealtimePoint } from '../service/realtime/RealtimePoint';
+import { RealtimeRoomMessageListener } from '../service/realtime/RealtimeRoomMessage';
 import { RealtimeSession } from '../service/realtime/RealtimeSession';
 import { RealtimeSessionConnection } from '../service/realtime/RealtimeSessionConnection';
 import { RealtimeVideoFormat } from '../service/realtime/RealtimeVideoFormat';
@@ -51,9 +56,11 @@ const DEFAULT_REMOTE_AUDIO_VOLUME: number = 100;
  * Receives generation result stream creation or clearing notifications.
  *
  * @param stream The generation result stream, or null when the stream is cleared.
+ * @param taskId The generation task whose SEI matched the stream.
  */
 type RemoteStreamListener = (
-  stream: RemoteStream | null
+  stream: RemoteStream | null,
+  taskId?: string
 ) => void;
 
 /** An active generation task with consecutive external-frame SEI sequence numbers. */
@@ -87,15 +94,11 @@ class GenerationTask {
     this.staticInput = staticInput;
   }
 
-  /**
-   * Creates the next task SEI and advances the frame sequence.
-   *
-   * @returns The UTF-8 task identifier and frame sequence metadata.
-   */
-  nextSeiData(): Uint8Array {
-    const message: string = `${this.id}&index=${this.frameIndex}`;
+  /** Creates the identity for the next frame submission. */
+  nextFrameMetadata(): GenerationFrameMetadata {
+    const metadata = new GenerationFrameMetadata(this.id, this.frameIndex);
     this.frameIndex += 1;
-    return new util.TextEncoder().encodeInto(message);
+    return metadata;
   }
 }
 
@@ -141,6 +144,9 @@ export class StreamController implements StreamControlling, RtcEventListener {
 
   /** Whether local audio is currently published. */
   private localAudioPublished: boolean = false;
+
+  /** Delivers owned copies of accepted uplink video frames. */
+  private readonly localMediaFrames: RealtimeMediaFrameDispatcher = new RealtimeMediaFrameDispatcher();
 
   // Current task and result stream
 
@@ -441,10 +447,35 @@ export class StreamController implements StreamControlling, RtcEventListener {
     frame: VideoFrame
   ): boolean {
     const task: GenerationTask | null = this.currentTask;
-    return this.rtcManager.pushExternalVideoFrame(
-      frame,
-      task?.nextSeiData()
-    );
+    const metadata: GenerationFrameMetadata | undefined = task?.nextFrameMetadata();
+    const seiData: Uint8Array | undefined = metadata?.encode();
+    const accepted: boolean = this.rtcManager.pushExternalVideoFrame(frame, seiData);
+    const streamId: string | undefined = this.localMediaFrames.streamId;
+    if (accepted && this.localVideoPublished && this.currentTask === task &&
+      metadata !== undefined && seiData !== undefined && streamId !== undefined && this.localMediaFrames.hasListener) {
+      this.dispatchLocalVideoFrame(frame, streamId, metadata);
+    }
+    return accepted;
+  }
+
+  /** Copies source-owned pixels for delivery without affecting RTC publication. */
+  private dispatchLocalVideoFrame(
+    frame: VideoFrame,
+    streamId: string,
+    metadata: GenerationFrameMetadata
+  ): void {
+    try {
+      const planes: VideoFramePlane[] = frame.planes.map((plane: VideoFramePlane): VideoFramePlane =>
+        new VideoFramePlane(plane.data.slice(plane.byteOffset, plane.byteOffset + plane.byteLength), plane.stride));
+      this.localMediaFrames.dispatchVideo(
+        new RealtimeVideoFrame(frame.format.width, frame.format.height, frame.format.pixelFormat,
+          planes, frame.timestampUs, frame.rotation),
+        streamId,
+        metadata
+      );
+    } catch (error) {
+      XmaxLogger.error('Local video frame copy failed: ' + XmaxError.from(error).message, 'Stream');
+    }
   }
 
   /**
@@ -693,6 +724,23 @@ export class StreamController implements StreamControlling, RtcEventListener {
     }
   }
 
+  /** Sets a callback for decoded events from the active room. */
+  setRoomMessageListener(
+    listener: RealtimeRoomMessageListener | null
+  ): void {
+    this.roomController.setRoomMessageListener(listener);
+  }
+
+  /** Registers or clears the receiver for submitted local frames. */
+  setLocalMediaFrameListener(
+    listener: RealtimeMediaFrameListener | null
+  ): void {
+    this.localMediaFrames.setListener(listener);
+    if (listener !== null && this.currentTask !== null && this.localMediaFrames.streamId === undefined) {
+      this.localMediaFrames.setStream(true);
+    }
+  }
+
   /** Routes static generation confirmations from the current result publisher. */
   onRoomSignalReceived(
     userId: string,
@@ -746,7 +794,7 @@ export class StreamController implements StreamControlling, RtcEventListener {
     }
 
     try {
-      this.remoteStreamListener(stream);
+      this.remoteStreamListener(stream, taskId);
       if (this.currentTask?.id !== taskId) {
         return;
       }
@@ -929,6 +977,9 @@ export class StreamController implements StreamControlling, RtcEventListener {
       taskId,
       staticInput
     );
+    if (this.localMediaFrames.hasListener) {
+      this.localMediaFrames.setStream(true);
+    }
     return this.waitForGenerationStart(taskId, useConfirmationTimeout);
   }
 
@@ -958,6 +1009,7 @@ export class StreamController implements StreamControlling, RtcEventListener {
       )
     );
 
+    this.localMediaFrames.setStream(false);
     this.currentTask = null;
     this.activeRemoteStream = null;
     this.remoteAudioActive = false;

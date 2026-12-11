@@ -8,7 +8,7 @@
 //  Copyright (c) 2026 XMAX.AI PTE. LTD.
 //
 
-/** A copied remote PCM packet retaining the RTC provider's native audio time. */
+/** A copied remote PCM packet timed at the receiver callback. */
 export class RtcRemoteAudioFrame {
 
   /** The owned, interleaved PCM16 bytes. */
@@ -23,7 +23,7 @@ export class RtcRemoteAudioFrame {
   /** The number of samples per channel. */
   readonly samplesPerChannel: number;
 
-  /** The provider-defined audio timestamp, in microseconds. */
+  /** The monotonic receiver timestamp, in microseconds. */
   readonly timestampUs: number;
 
   /** Whether native bridge loss requires a new audio segment at this packet's timestamp. */

@@ -36,9 +36,11 @@ export interface RenderControlling {
    * Updates the remote RTC stream to render.
    *
    * @param stream The remote stream, or null to clear it.
+   * @param taskId The task expected on generation video frames.
    */
   setRemoteStream(
-    stream: RemoteStream | null
+    stream: RemoteStream | null,
+    taskId?: string
   ): void;
 
   /** Waits for a usable frame after the current SEI match, rejecting on timeout or stream removal. */

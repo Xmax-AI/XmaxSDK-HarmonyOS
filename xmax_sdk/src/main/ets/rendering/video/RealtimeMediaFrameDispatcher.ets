@@ -9,13 +9,14 @@
 //
 
 import { util } from '@kit.ArkTS';
+import { GenerationFrameMetadata } from '../../foundation/media/video/GenerationFrameMetadata';
 import { RtcRemoteAudioFrame } from '../../foundation/rtc/RtcRemoteAudioFrame';
 import { XmaxLogger } from '../../foundation/logging/XmaxLogger';
 import { RealtimeAudioFrame, RealtimeMediaFrame, RealtimeMediaFrameListener } from '../../service/realtime/RealtimeMediaFrame';
 import { RealtimeVideoFrame } from '../../foundation/media/video/RealtimeVideoFrame';
 import { RemoteAudioTimeline, ResolvedRemoteAudioFrame } from './RemoteAudioTimeline';
 
-/** Delivers bounded remote media in arrival order on the ArkTS event loop. */
+/** Delivers bounded media in arrival order on the ArkTS event loop. */
 export class RealtimeMediaFrameDispatcher {
 
   /** The currently registered application receiver. */
@@ -77,7 +78,7 @@ export class RealtimeMediaFrameDispatcher {
     return this.listener !== null;
   }
 
-  /** The current result binding identity, absent when media delivery is stopped. */
+  /** The current media binding identity, absent when delivery is stopped. */
   get streamId(): string | undefined {
     return this.bindingId;
   }
@@ -99,7 +100,7 @@ export class RealtimeMediaFrameDispatcher {
   }
 
   /**
-   * Enqueues owned PCM while preserving native origin and advancing continuous sample time.
+   * Enqueues owned PCM on the receiver clock and advances continuous sample time.
    *
    * @param frame The validated PCM packet copied during the native callback.
    * @param streamId The producer's result binding identity.
@@ -122,14 +123,16 @@ export class RealtimeMediaFrameDispatcher {
   }
 
   /**
-   * Enqueues processed video without shifting its native timestamp.
+   * Enqueues a video frame with its presentation timestamp and generation identity.
    *
-   * @param frame The owned remote video frame.
-   * @param streamId The producer's result binding identity.
+   * @param frame The owned video frame.
+   * @param streamId The current media binding identity.
+   * @param metadata The identity from this frame's SEI, if available.
    */
   dispatchVideo(
     frame: RealtimeVideoFrame,
-    streamId: string
+    streamId: string,
+    metadata?: GenerationFrameMetadata
   ): void {
     if (this.bindingId !== streamId || this.listener === null) {
       return;
@@ -149,7 +152,9 @@ export class RealtimeMediaFrameDispatcher {
     const output: RealtimeMediaFrame = new RealtimeMediaFrame(
       streamId,
       this.videoDiscontinuous || backwards || changed,
-      frame
+      frame,
+      metadata?.taskId,
+      metadata?.frameId
     );
     this.videoDiscontinuous = !this.enqueue(output);
   }

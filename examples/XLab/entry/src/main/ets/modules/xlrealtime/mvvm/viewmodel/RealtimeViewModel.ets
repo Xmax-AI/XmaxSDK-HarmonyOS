@@ -92,13 +92,13 @@ export class RealtimeViewModel {
     this.referenceUploader = uploader;
   }
 
-  toggleRecording(context: common.Context): void {
+  async toggleRecording(context: common.Context): Promise<void> {
     if (this.state.recordingState === RealtimeRecordingState.RECORDING) {
-      void this.stopRecording(context);
+      await this.stopRecording(context);
       return;
     }
     const manager: XmaxRealtimeManaging | null = this.realtimeManager;
-    if (manager === null || this.state.recordingState !== RealtimeRecordingState.IDLE ||
+    if (manager === null || this.recorder !== null || this.state.recordingState !== RealtimeRecordingState.IDLE ||
       this.state.connectionState !== RealtimeConnectionState.GENERATING) {
       return;
     }
@@ -108,7 +108,7 @@ export class RealtimeViewModel {
     this.recordingRevision++;
     try {
       recorder.start((message: string): void => this.failRecording(recorder, message));
-      manager.setRemoteMediaFrameListener((frame: RealtimeMediaFrame): void => {
+      await manager.setRemoteMediaFrameListener((frame: RealtimeMediaFrame): void => {
         if (this.realtimeManager !== manager || this.recorder !== recorder) {
           return;
         }
@@ -118,7 +118,9 @@ export class RealtimeViewModel {
           this.failRecording(recorder, this.errorMessage(error));
         }
       });
-      this.state.recordingState = RealtimeRecordingState.RECORDING;
+      if (this.realtimeManager === manager && this.recorder === recorder) {
+        this.state.recordingState = RealtimeRecordingState.RECORDING;
+      }
     } catch (error) {
       this.failRecording(recorder, this.errorMessage(error));
     }
@@ -129,12 +131,20 @@ export class RealtimeViewModel {
       return;
     }
     hilog.error(LOG_DOMAIN, LOG_TAG, 'Realtime recording failed: %{public}s', message);
+    const manager: XmaxRealtimeManaging | null = this.realtimeManager;
     this.recorder = null;
-    this.realtimeManager?.setRemoteMediaFrameListener(null);
     this.recordingRevision++;
     this.state.recordingState = RealtimeRecordingState.SAVING;
     this.onMessage?.(XLabLocalization.format('record_failed', [message]));
-    this.recordingCompletion = recorder.cancel().finally((): void => {
+    this.recordingCompletion = (async (): Promise<void> => {
+      try {
+        await manager?.setRemoteMediaFrameListener(null);
+      } finally {
+        await recorder.cancel();
+      }
+    })().catch((error: Object): void => {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'Realtime recording cleanup failed: %{public}s', this.errorMessage(error));
+    }).finally((): void => {
       this.state.recordingState = RealtimeRecordingState.IDLE;
       this.recordingCompletion = null;
     });
@@ -148,10 +158,11 @@ export class RealtimeViewModel {
 
     const revision: number = this.recordingRevision;
     this.recorder = null;
-    this.realtimeManager?.setRemoteMediaFrameListener(null);
+    const manager: XmaxRealtimeManaging | null = this.realtimeManager;
     this.state.recordingState = RealtimeRecordingState.SAVING;
     const completion: Promise<void> = (async (): Promise<void> => {
       try {
+        await manager?.setRemoteMediaFrameListener(null);
         await recorder.stop();
         if (revision !== this.recordingRevision) {
           return;
@@ -623,9 +634,10 @@ export class RealtimeViewModel {
     const recordingCleanup: Promise<void> = recorder?.cancel() ?? this.recordingCompletion ?? Promise.resolve();
     const manager: XmaxRealtimeManaging | null = this.realtimeManager;
     let closePromise: Promise<void> | null = null;
+    let mediaListenerRemoval: Promise<void> | null = null;
     if (manager !== null) {
       manager.setStateListener(null);
-      manager.setRemoteMediaFrameListener(null);
+      mediaListenerRemoval = manager.setRemoteMediaFrameListener(null);
       manager.setLocalVideoPlaybackStateListener(null);
       manager.setUplinkVideoStatisticsListener(null);
       manager.setDownlinkVideoStatisticsListener(null);
@@ -667,7 +679,7 @@ export class RealtimeViewModel {
     this.state.isMoxGenerationActive = false;
     this.state.errorMessage = '';
     if (closePromise !== null) {
-      await closePromise;
+      await Promise.all([closePromise, mediaListenerRemoval]);
     }
     await recordingCleanup;
     this.state.recordingState = RealtimeRecordingState.IDLE;

@@ -11,6 +11,7 @@
 import { RealtimeGenerationOptions } from '../../service/realtime/RealtimeGenerationOptions';
 import { UplinkVideoStatisticsListener, DownlinkVideoStatisticsListener } from '../../foundation/rtc/VideoStatistics';
 import { RealtimeMediaFrameListener } from '../../service/realtime/RealtimeMediaFrame';
+import { RealtimeRoomMessageListener } from '../../service/realtime/RealtimeRoomMessage';
 import { image } from '@kit.ImageKit';
 import { RealtimeCamera, RealtimeMicrophone } from '../../service/realtime/RealtimeCameraInputs';
 import { RealtimeCameraRatio } from '../../service/realtime/RealtimeCameraRatio';
@@ -123,6 +124,26 @@ export interface XmaxRealtimeManaging {
   ): void;
 
   /**
+   * Registers a serial callback for decoded RTC room events. Null removes the callback.
+   *
+   * Register before connecting to receive messages as soon as the room opens. Registration
+   * survives room changes. Return promptly so other signaling can be handled.
+   */
+  setRoomMessageListener(
+    listener: RealtimeRoomMessageListener | null
+  ): Promise<void>;
+
+  /**
+   * Delivers owned video frames accepted by the uplink, with their generation task and frame IDs.
+   *
+   * Callbacks run serially on the ArkTS event loop. Match a submitted frame with a result frame
+   * using both IDs. Null removes the listener and queued output.
+   */
+  setLocalMediaFrameListener(
+    listener: RealtimeMediaFrameListener | null
+  ): Promise<void>;
+
+  /**
    * Delivers copied PCM and processed video for the current result binding without changing audio
    * subscriptions or playback volume. Null removes the receiver and queued unified output.
    *
@@ -131,9 +152,8 @@ export interface XmaxRealtimeManaging {
    * admitted event of that track as discontinuous. Buffers remain valid after callback return.
    * Delivery stops immediately on disconnect or close; registration remains for later generation.
    *
-   * Audio time advances by sample count from RTC audio time; video retains RTC video time. The
-   * provider's cross-track clock relationship is not guaranteed by this API. Validate it before
-   * using these timestamps for synchronized recording. Move expensive callback work to a Worker.
+   * Both tracks use the receiver's monotonic clock. Audio advances by sample count between
+   * discontinuities. Move expensive callback work to a Worker.
    *
    * @param listener The unified media receiver, or null to remove it.
    *
@@ -141,7 +161,7 @@ export interface XmaxRealtimeManaging {
    */
   setRemoteMediaFrameListener(
     listener: RealtimeMediaFrameListener | null
-  ): void;
+  ): Promise<void>;
 
   /**
    * Sets the realtime network quality listener.

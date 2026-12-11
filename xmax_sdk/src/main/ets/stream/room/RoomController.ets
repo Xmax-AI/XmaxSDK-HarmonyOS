@@ -8,6 +8,7 @@
 //  Copyright (c) 2026 XMAX.AI PTE. LTD.
 //
 
+import { util } from '@kit.ArkTS';
 import { RealtimeGenerationParameters } from '../../service/realtime/RealtimeGenerationOptions';
 import { ImageSize } from '../../service/media/ImageSize';
 import {
@@ -21,6 +22,7 @@ import { RequestCancellation } from '../../foundation/runtime/RequestCancellatio
 import { RealtimeContext } from '../../service/realtime/RealtimeContext';
 import { RealtimeEventRelayService } from '../../service/realtime/RealtimeEventRelayService';
 import { RealtimePoint } from '../../service/realtime/RealtimePoint';
+import { RealtimeRoomMessage, RealtimeRoomMessageListener } from '../../service/realtime/RealtimeRoomMessage';
 import { RealtimeSession } from '../../service/realtime/RealtimeSession';
 import { RealtimeSessionConnection } from '../../service/realtime/RealtimeSessionConnection';
 import { RealtimeStartup } from '../../service/realtime/RealtimeStartup';
@@ -66,6 +68,9 @@ export class RoomController implements RoomControlling {
 
   /** The result publisher that can acknowledge commands, when provided by the session. */
   private botName: string = '';
+
+  /** The application listener retained across room connections. */
+  private messageListener: RealtimeRoomMessageListener | null = null;
 
   /**
    * Creates a room controller.
@@ -241,6 +246,13 @@ export class RoomController implements RoomControlling {
     );
   }
 
+  /** Registers or removes the application room listener. */
+  setRoomMessageListener(
+    listener: RealtimeRoomMessageListener | null
+  ): void {
+    this.messageListener = listener;
+  }
+
   /** Decodes current-room events and submits receipts from the expected result publisher. */
   receive(
     userId: string,
@@ -265,6 +277,20 @@ export class RoomController implements RoomControlling {
       Number.isSafeInteger(decoded.count) && decoded.count > 0 &&
       (decoded.user_id == null || decoded.user_id === this.localUserId)) {
       commands.acknowledge(decoded.xid, decoded.count);
+    }
+    const listener: RealtimeRoomMessageListener | null = this.messageListener;
+    if (listener !== null) {
+      try {
+        listener(new RealtimeRoomMessage(
+          userId,
+          isFromGenerationService,
+          decoded.event,
+          new util.TextEncoder().encodeInto(message),
+          typeof decoded.uid === 'string' ? decoded.uid : undefined
+        ));
+      } catch (error) {
+        XmaxLogger.error('Room message listener failed: ' + XmaxError.from(error).message, 'Room');
+      }
     }
     return decoded;
   }

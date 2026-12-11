@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -123,10 +124,12 @@ int main() {
     observer.Attach(&engine);
     engine.Send(key, frame); assert(lastFunction->packets.empty());
     observer.SetEnabled(true);
+    const int64_t receiverBefore = RemoteMediaTimestampUs();
     engine.Send(key, frame);
+    const int64_t receiverAfter = RemoteMediaTimestampUs();
     std::fill(frame.bytes.begin(), frame.bytes.end(), 0);
     Flush(lastFunction);
-    assert(delivered.size() == 1 && delivered[0].timestamp == 1000000);
+    assert(delivered.size() == 1 && delivered[0].timestamp >= receiverBefore && delivered[0].timestamp <= receiverAfter);
     assert(delivered[0].room == "room" && delivered[0].user == "bot" && delivered[0].stream == 0);
     assert(delivered[0].rate == 48000 && delivered[0].channels == 2 && delivered[0].bytes.size() == 1920);
     assert(std::all_of(delivered[0].bytes.begin(), delivered[0].bytes.end(), [](uint8_t x) { return x == 27; }));

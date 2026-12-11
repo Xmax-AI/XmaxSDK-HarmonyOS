@@ -507,7 +507,7 @@ export struct RealtimePage {
           RealtimeRecordingButton({
             state: this.state,
             onToggle: (): void => {
-              this.viewModel.toggleRecording(this.getUIContext().getHostContext() as common.UIAbilityContext);
+              void this.viewModel.toggleRecording(this.getUIContext().getHostContext() as common.UIAbilityContext);
             }
           })
             .position({ right: 15, top: 134 })
@@ -516,7 +516,7 @@ export struct RealtimePage {
             RealtimeRecordingButton({
               state: this.state,
               onToggle: (): void => {
-                this.viewModel.toggleRecording(this.getUIContext().getHostContext() as common.UIAbilityContext);
+                void this.viewModel.toggleRecording(this.getUIContext().getHostContext() as common.UIAbilityContext);
               }
             })
             RealtimeStatisticsButton({

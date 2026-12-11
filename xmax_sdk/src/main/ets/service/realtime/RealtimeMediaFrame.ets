@@ -25,7 +25,7 @@ export class RealtimeAudioFrame {
   /** The number of samples in each channel of this packet. */
   readonly samplesPerChannel: number;
 
-  /** The first sample's media time in microseconds, using the producer clock for external input. */
+  /** The first sample's time in microseconds on the receiver clock or the external producer's clock. */
   readonly timestampUs: number;
 
   /** The exact packet duration derived from its sample count, in microseconds. */
@@ -50,15 +50,16 @@ export class RealtimeAudioFrame {
 }
 
 /**
- * One remote audio or video packet, delivered in arrival order rather than cross-track time order.
+ * One audio or video packet, delivered in arrival order rather than cross-track time order.
  *
- * RTC timestamps retain their provider-defined origins; this API does not establish or certify a
- * shared audio/video rendering clock. Do not independently zero each track when recording.
+ * Downlink audio and video share the receiver's monotonic time basis. Use one origin for both
+ * tracks when recording. Audio time advances by sample count between discontinuities.
+ * Submitted video frames retain the source presentation timestamp.
  * Media buffers remain valid after callback return and must be treated as read-only.
  */
 export class RealtimeMediaFrame {
 
-  /** The opaque result binding identity, replaced even when a new binding reuses the same user. */
+  /** The opaque local or result binding identity, renewed for each replacement binding. */
   readonly streamId: string;
 
   /** Whether this track starts, changes format or clock, or follows discarded output. */
@@ -66,6 +67,12 @@ export class RealtimeMediaFrame {
 
   /** The copied remote PCM packet or processed video frame. */
   readonly content: RealtimeAudioFrame | RealtimeVideoFrame;
+
+  /** The task identifier carried by the video frame, when available. */
+  readonly taskId?: string;
+
+  /** The input frame number within that task, when supplied as an exact integer in the frame's SEI. */
+  readonly frameId?: number;
 
   /** The packet's media time, in microseconds; not a wall-clock or source-file timecode. */
   get timestampUs(): number {
@@ -81,16 +88,22 @@ export class RealtimeMediaFrame {
   constructor(
     streamId: string,
     isDiscontinuous: boolean,
-    content: RealtimeAudioFrame | RealtimeVideoFrame
+    content: RealtimeAudioFrame | RealtimeVideoFrame,
+    taskId?: string,
+    frameId?: number
   ) {
     this.streamId = streamId;
     this.isDiscontinuous = isDiscontinuous;
     this.content = content;
+    if (content instanceof RealtimeVideoFrame) {
+      this.taskId = taskId;
+      this.frameId = frameId;
+    }
   }
 }
 
 /**
- * Receives serialized remote PCM and video on the ArkTS event loop; move expensive work to a Worker.
+ * Receives serialized media on the ArkTS event loop; move expensive work to a Worker.
  *
  * @param frame One packet, not a synchronized audio/video pair.
  */

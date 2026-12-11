@@ -5,9 +5,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-test('native RTC PCM preserves timestamps and ownership, bounds its queue, and invalidates obsolete delivery', () => {
+test('native RTC PCM uses the receiver clock, bounds its queue, and invalidates obsolete delivery', () => {
   const source = fs.readFileSync(path.resolve(__dirname, '../xmax_sdk/src/main/cpp/native_remote_audio.cpp'), 'utf8');
-  const methods = source.slice(source.indexOf('/** The shared delivery revision'),
+  const methods = source.slice(source.indexOf('/** The receiver clock shared'),
     source.indexOf('/** Resolves the opaque engine pointer'));
   const template = fs.readFileSync(path.join(__dirname, 'native/rtc-remote-audio.cpp'), 'utf8');
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'xmax-rtc-pcm-'));

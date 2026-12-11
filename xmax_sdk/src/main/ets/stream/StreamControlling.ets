@@ -17,8 +17,10 @@ import { AudioFrame } from '../foundation/media/audio/AudioFrame';
 import { VideoFrame } from '../foundation/media/video/VideoFrame';
 import { RealtimeContext } from '../service/realtime/RealtimeContext';
 import { RealtimeNetworkQualityListener } from '../service/realtime/RealtimeNetworkQuality';
+import { RealtimeMediaFrameListener } from '../service/realtime/RealtimeMediaFrame';
 import { RealtimePerformanceAlarmListener } from '../service/realtime/RealtimePerformanceAlarm';
 import { RealtimePoint } from '../service/realtime/RealtimePoint';
+import { RealtimeRoomMessageListener } from '../service/realtime/RealtimeRoomMessage';
 import { RealtimeSession } from '../service/realtime/RealtimeSession';
 import { RealtimeSessionConnection } from '../service/realtime/RealtimeSessionConnection';
 import { RealtimeStartup } from '../service/realtime/RealtimeStartup';
@@ -26,6 +28,12 @@ import { RealtimeVideoFormat } from '../service/realtime/RealtimeVideoFormat';
 
 /** The stream layer interface used by Core and business components. */
 export interface StreamControlling {
+
+  /** Sets a listener for decoded events from the active room. */
+  setRoomMessageListener(listener: RealtimeRoomMessageListener | null): void;
+
+  /** Sets a listener for accepted generation uplink frames. */
+  setLocalMediaFrameListener(listener: RealtimeMediaFrameListener | null): void;
 
   /** Sets the uplink video statistics listener; null removes it. */
   setUplinkVideoStatisticsListener(

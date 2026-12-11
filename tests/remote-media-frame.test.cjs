@@ -230,6 +230,7 @@ async function rtcFixture() {
   // This fixture uses the same classes as the converter and output dispatcher.
   const load = loadEts({
     'libxmax_video.so': { default: {
+      getRtcMediaTimeUs: () => 990000,
       createRtcRemoteAudioObserver(handle, callback) {
         assert.equal(handle, engine);
         if (engine.registerAudioFrameObserver(true) !== 0) throw new Error('Native registration failed');
@@ -252,7 +253,12 @@ async function rtcFixture() {
         return observer;
       }
     } },
-    '@kit.ArkTS': { util: { generateRandomUUID: () => require('node:crypto').randomUUID() } },
+    '@kit.ArkTS': { util: {
+      generateRandomUUID: () => require('node:crypto').randomUUID(),
+      TextDecoder: { create: (encoding, options) => ({
+        decodeToString: bytes => new TextDecoder(encoding, options).decode(bytes)
+      }) }
+    } },
     '@kit.ArkUI': { UIUtils: { getTarget: value => value } },
     '@bytertc/volcenginertc': {
       AudioFrameType: { kFrameTypePCM16: 0 }, AudioFrameCallbackMethod: { kRemoteUser: 3 },
@@ -291,15 +297,15 @@ async function rtcFixture() {
     audio(patch = {}, streamKey = key) { handlers.get('onRemoteUserAudioFrame')?.(streamKey, {
       timestamp_us: 1000000, sample_rate: 48000, channel: 1,
       frame_type: 0, data_size: 960, data: new Uint8Array(960), ...patch }); },
-    video() { handlers.get('onRemoteVideoFrame')(key, 1, {
-      width: 2, height: 2, rotation: 0, timestamp_us: 990000, pixel_format: 1,
+    video(patch = {}) { handlers.get('onRemoteVideoFrame')(key, 1, {
+      width: 2, height: 2, rotation: 0, timestamp_us: 8800000, pixel_format: 1,
       number_of_planes: 3, plane_stride: [2, 1, 1], plane_data: [
         new Uint8Array(4).buffer, new Uint8Array(1).buffer, new Uint8Array(1).buffer
-      ] }); }
+      ], ...patch }); }
   };
 }
 
-test('RTC-to-render unified output observes only the bound subscribed user and preserves playback settings', async () => {
+test('RTC-to-render output uses receiver time and observes only the bound subscribed user', async () => {
   const f = await rtcFixture(), output = [];
   f.render.setRemoteMediaFrameListener(frame => output.push(frame));
   f.render.setRemoteStream(f.stream);
@@ -323,6 +329,26 @@ test('RTC-to-render unified output observes only the bound subscribed user and p
   f.render.resetRemoteTrack(null); await f.rtc.destroy();
   assert.equal(f.released, 1);
   assert.equal(f.handlers.has('onRemoteUserAudioFrame'), false);
+});
+
+test('downlink frames decode their own SEI without reusing metadata from another frame', async () => {
+  const f = await rtcFixture(), output = [];
+  f.render.setRemoteMediaFrameListener(frame => output.push(frame));
+  f.render.setRemoteStream(f.stream);
+  for (const payload of [
+    'task-a?os=ios&frameId=19&mode=test', undefined, 'task-b?index=3&os=harmonyos',
+    '{"taskId":"task-c","frameId":12}', 'task-d?frameId=9007199254740992',
+    'task-e?frameId=7' + 'x'.repeat(128)
+  ]) {
+    f.video({ sei_data: payload === undefined ? undefined : Uint8Array.from(Buffer.from(payload)).buffer });
+  }
+  f.flush();
+  assert.deepEqual(output.map(frame => [frame.taskId, frame.frameId]), [
+    ['task-a?os=ios&mode=test', 19], [undefined, undefined], ['task-b?os=harmonyos', 3],
+    ['task-c', 12], ['task-d', undefined], [undefined, undefined]
+  ]);
+  f.render.resetRemoteTrack(null);
+  await f.rtc.destroy();
 });
 
 test('native ArrayBuffer PCM reaches unified media output with owned bytes and unchanged timing', async () => {

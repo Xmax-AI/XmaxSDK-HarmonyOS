@@ -12,6 +12,7 @@ import { RealtimeGenerationParameters } from '../../service/realtime/RealtimeGen
 import { ImageSize } from '../../service/media/ImageSize';
 import { RealtimeContext } from '../../service/realtime/RealtimeContext';
 import { RealtimePoint } from '../../service/realtime/RealtimePoint';
+import { RealtimeRoomMessageListener } from '../../service/realtime/RealtimeRoomMessage';
 import { RealtimeSession } from '../../service/realtime/RealtimeSession';
 import { RealtimeSessionConnection } from '../../service/realtime/RealtimeSessionConnection';
 import { RealtimeStartup } from '../../service/realtime/RealtimeStartup';
@@ -109,7 +110,10 @@ export interface RoomControlling {
     startup?: RealtimeStartup
   ): Promise<void>;
 
-  /** Decodes a current-room event and processes command receipts. */
+  /** Sets a callback for decoded room events across room changes. */
+  setRoomMessageListener(listener: RealtimeRoomMessageListener | null): void;
+
+  /** Decodes a room event, handles receipts, and notifies the application listener. */
   receive(
     userId: string,
     message: string
